@@ -26,10 +26,13 @@
 #include <Logger.h>
 #include <Updater.h>
 #include <LittleFS.h>
+#include <flash_hal.h>
+#include <new>
 
 #include "boot/RescueMode.h"
 #include "project_version.h"
 #include "config/ConfigManager.h"
+#include "display/Backlight.h"
 #include "display/DisplayManager.h"
 #include "web/Webserver.h"
 
@@ -63,14 +66,51 @@ static constexpr int REBOOT_DELAY_MS = 500;
 static constexpr uint32_t FLASH_KB_DIV = 1024;
 static constexpr uint32_t OTA_OFFSET = 0x1000;
 static constexpr uint32_t OTA_MASK = 0xFFFFF000;
+static constexpr uint8_t RESCUE_BACKLIGHT_PERCENT = 80;
 
 static Webserver* rescueWebserver = nullptr;
+
+// Self-contained recovery page held in flash (0 bytes DRAM, no LittleFS needed)
+// so a sealed board with no serial bridge can always be recovered from any browser.
+// NOLINTBEGIN(modernize-avoid-c-arrays)
+static const char RESCUE_HTML[] PROGMEM =
+    "<!doctype html><html><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>GeekMagicO Rescue</title>"
+    "<style>body{font-family:sans-serif;max-width:520px;margin:1.5rem auto;padding:0 1rem;background:#16181a;color:#eee}"
+    "h1{color:#f55;margin-bottom:.25rem}section{background:#22252a;padding:1rem;border-radius:8px;margin:1rem 0}"
+    "button,input{font-size:1rem;margin:.35rem 0}button{padding:.5rem 1rem;border:0;border-radius:6px;background:#2b7de9;color:#fff;cursor:pointer}"
+    "button.warn{background:#c93b3b}pre{background:#111;padding:.75rem;border-radius:6px;overflow:auto;font-size:.85rem}</style>"
+    "</head><body><h1>GeekMagicO Rescue Mode</h1><p>No-wire recovery interface.</p>"
+    "<section><h3>Status</h3><pre id='st'>Loading...</pre></section>"
+    "<section><h3>1. Flash Firmware (firmware.bin)</h3>"
+    "<form id='fw'><input type='file' name='firmware' accept='.bin' required><br><button type='submit'>Upload Firmware</button></form></section>"
+    "<section><h3>2. Flash Filesystem (littlefs.bin)</h3>"
+    "<form id='fs'><input type='file' name='firmware' accept='.bin' required><br><button type='submit'>Upload LittleFS</button></form></section>"
+    "<section><h3>3. Actions</h3>"
+    "<button class='warn' onclick='act(\"/api/v1/rescue/factory-reset\")'>Factory Reset</button> "
+    "<button onclick='act(\"/api/v1/rescue/reboot\")'>Reboot</button>"
+    "<p id='msg'></p></section>"
+    "<script>"
+    "const st=document.getElementById('st'),msg=document.getElementById('msg');"
+    "fetch('/api/v1/rescue/status').then(r=>r.json()).then(d=>st.textContent=JSON.stringify(d,null,2)).catch(e=>st.textContent=e);"
+    "function act(u){if(!confirm('Proceed with '+u+'?'))return;msg.textContent='Working...';"
+    "fetch(u,{method:'POST'}).then(r=>r.json()).then(d=>msg.textContent=d.message||d.status).catch(e=>msg.textContent=e);}"
+    "function bind(id,url){document.getElementById(id).onsubmit=async e=>{e.preventDefault();"
+    "const fd=new FormData(e.target);msg.textContent='Uploading... do not unplug.';"
+    "try{const r=await fetch(url,{method:'POST',body:fd});const d=await r.json();msg.textContent=(r.ok?'OK: ':'ERR: ')+(d.message||d.status);}"
+    "catch(err){msg.textContent='Upload finished or connection closed: '+err;}};}"
+    "bind('fw','/api/v1/rescue/ota');bind('fs','/api/v1/rescue/ota?target=fs');"
+    "</script></body></html>";
+// NOLINTEND(modernize-avoid-c-arrays)
 
 // Rescue OTA failure state. A failure at any stage has to survive until the response
 // handler runs, because Update.hasError() alone does not cover an aborted upload or a
 // rejected md5 -- and reporting success for a partial flash bricks a board that has no
 // USB-to-serial bridge. Reset at UPLOAD_FILE_START so a retry starts clean.
 static bool rescueOtaFailed = false;
+static bool rescueOtaCompleted = false;
+static int rescueOtaMode = U_FLASH;
 static String rescueOtaError;
 
 /**
@@ -102,25 +142,13 @@ static auto writeRtcBoot(const RtcBootData& data) -> bool {
 auto RescueMode::checkBootLoop() -> bool {
     RtcBootData data{};
 
+    // Inspect and increment RTC memory first so even an EEPROM fault cannot
+    // prevent three rapid resets from reaching Rescue Mode.
     bool readOk = readRtcBoot(data);
     std::array<char, LOG_BUF_SIZE> logBuf{};
     snprintf(logBuf.data(), logBuf.size(), "RTC read ok=%s magic=0x%08X crashCount=%u", readOk ? "true" : "false",
              data.magic, data.crashCount);
     Logger::info(logBuf.data(), "RescueMode");
-
-    String persistentStr = configManager.secure.get("rescue_persistent_crash_count", "0");
-    auto persistentCount = static_cast<uint32_t>(persistentStr.toInt());
-
-    persistentCount++;
-    bool putOk = configManager.secure.put("rescue_persistent_crash_count", String(persistentCount).c_str());
-    if (!putOk) {
-        Logger::warn("Failed to persist rescue_persistent_crash_count", "RescueMode");
-    } else {
-        Logger::info((String("Persistent boot counter incremented to ") + String(persistentCount)).c_str(),
-                     "RescueMode");
-    }
-
-    configManager.secure.put("rescue_last_boot_clean", "0");
 
     if (!readOk || data.magic != RTC_MAGIC) {
         data.magic = RTC_MAGIC;
@@ -143,6 +171,20 @@ auto RescueMode::checkBootLoop() -> bool {
 
         return true;
     }
+
+    String persistentStr = configManager.secure.get("rescue_persistent_crash_count", "0");
+    auto persistentCount = static_cast<uint32_t>(persistentStr.toInt());
+
+    persistentCount++;
+    bool putOk = configManager.secure.put("rescue_persistent_crash_count", String(persistentCount).c_str());
+    if (!putOk) {
+        Logger::warn("Failed to persist rescue_persistent_crash_count", "RescueMode");
+    } else {
+        Logger::info((String("Persistent boot counter incremented to ") + String(persistentCount)).c_str(),
+                     "RescueMode");
+    }
+
+    configManager.secure.put("rescue_last_boot_clean", "0");
 
     if (persistentCount >= BOOT_LOOP_THRESHOLD) {
         _active = true;
@@ -183,8 +225,10 @@ auto RescueMode::isActive() -> bool { return _active; }
 auto RescueMode::run() -> void {
     _active = true;
 
-    DisplayManager::begin();
-
+    // Bring up the AP and recovery server BEFORE touching the display so a
+    // display fault can never make Rescue Mode unreachable. Keep SDK flash
+    // untouched so saved STA credentials survive rescue sessions.
+    WiFi.persistent(false);  // NOLINT(readability-static-accessed-through-instance)
     WiFi.mode(WIFI_AP);
     WiFi.softAP(AP_SSID, AP_PASSWORD);
     delay(RESCUE_AP_DELAY_MS);
@@ -192,12 +236,18 @@ auto RescueMode::run() -> void {
     IPAddress rescueApIp = WiFi.softAPIP();
     Logger::warn((String("Rescue AP started, IP: ") + rescueApIp.toString()).c_str(), "RescueMode");
 
+    rescueWebserver = new (std::nothrow) Webserver(RESCUE_PORT);
+    if (rescueWebserver != nullptr) {
+        rescueWebserver->begin();
+        registerRescueApi();
+    } else {
+        Logger::error("Failed to allocate rescue webserver", "RescueMode");
+    }
+
+    DisplayManager::begin();
+    // Never let a saved brightness=0 setting hide the Rescue Mode screen.
+    Backlight::setBrightness(RESCUE_BACKLIGHT_PERCENT);
     drawDebugScreen();
-
-    rescueWebserver = new Webserver(RESCUE_PORT);
-    rescueWebserver->begin();
-
-    registerRescueApi();
 
     Logger::info("Rescue mode ready", "RescueMode");
 }
@@ -290,7 +340,7 @@ auto RescueMode::drawDebugScreen() -> void {
     yPos += DBG_LINE_HEIGHT;
 
     gfx->setCursor(DBG_PADDING, yPos);
-    gfx->print(F("IP: "));
+    gfx->print(F("URL: http://"));
     gfx->print(WiFi.softAPIP().toString());
 }
 
@@ -373,30 +423,72 @@ static void handleRescueReboot() {
  *
  * @return void
  */
+static void handleRescueOtaStart() {
+    rescueOtaFailed = false;
+    rescueOtaCompleted = false;
+    rescueOtaError = "";
+
+    const bool isFs = rescueWebserver->raw().hasArg("target") && rescueWebserver->raw().arg("target") == "fs";
+    rescueOtaMode = isFs ? U_FS : U_FLASH;
+
+    size_t maxSize = 0;
+    if (isFs) {
+        LittleFS.end();
+        maxSize = static_cast<size_t>(FS_end - FS_start);
+    } else {
+        maxSize = static_cast<size_t>(
+            (ESP.getFreeSketchSpace() - OTA_OFFSET) & OTA_MASK);  // NOLINT(readability-static-accessed-through-instance)
+    }
+    Logger::info(isFs ? "Rescue FS OTA upload started" : "Rescue FW OTA upload started", "RescueMode");
+
+    if (!Update.begin(maxSize, rescueOtaMode)) {
+        rescueOtaFailed = true;
+        rescueOtaError = Update.getErrorString();
+        Logger::error((String("Rescue Update.begin failed: ") + rescueOtaError).c_str(), "RescueMode");
+        return;
+    }
+
+    if (rescueWebserver->raw().hasArg("md5") && !Update.setMD5(rescueWebserver->raw().arg("md5").c_str())) {
+        rescueOtaFailed = true;
+        rescueOtaError = "Invalid md5 parameter";
+        Logger::error("Rescue OTA rejected: invalid md5 parameter", "RescueMode");
+        Update.end();
+    }
+}
+
+static void handleRescueOtaEnd(HTTPUpload& upload) {
+    if (rescueOtaFailed) {
+        return;
+    }
+
+    if (upload.totalSize == 0) {
+        rescueOtaFailed = true;
+        rescueOtaError = "Empty upload";
+        Update.end();
+        return;
+    }
+
+    // end(true) is deliberate: a multipart upload never announces its length up front, so
+    // begin() reserved maxSize and the image is legitimately shorter than that reservation.
+    if (Update.end(true)) {
+        rescueOtaCompleted = true;
+        if (rescueOtaMode == U_FS) {
+            LittleFS.begin();
+        }
+        Logger::info("Rescue OTA upload finished", "RescueMode");
+    } else {
+        rescueOtaFailed = true;
+        rescueOtaError = Update.getErrorString();
+        Logger::error((String("Rescue Update.end failed: ") + rescueOtaError).c_str(), "RescueMode");
+    }
+}
+
 static void handleRescueOtaUpload() {
     HTTPUpload& upload = rescueWebserver->raw().upload();
+    EspClass::wdtFeed();
 
     if (upload.status == UPLOAD_FILE_START) {
-        rescueOtaFailed = false;
-        rescueOtaError = "";
-
-        uint32_t maxSize =
-            (ESP.getFreeSketchSpace() - OTA_OFFSET) & OTA_MASK;  // NOLINT(readability-static-accessed-through-instance)
-        Logger::info("Rescue OTA upload started", "RescueMode");
-
-        if (!Update.begin(maxSize, U_FLASH)) {
-            rescueOtaFailed = true;
-            rescueOtaError = Update.getErrorString();
-            Logger::error((String("Rescue Update.begin failed: ") + rescueOtaError).c_str(), "RescueMode");
-            return;
-        }
-
-        if (rescueWebserver->raw().hasArg("md5") && !Update.setMD5(rescueWebserver->raw().arg("md5").c_str())) {
-            rescueOtaFailed = true;
-            rescueOtaError = "Invalid md5 parameter";
-            Logger::error("Rescue OTA rejected: invalid md5 parameter", "RescueMode");
-            Update.end();
-        }
+        handleRescueOtaStart();
     } else if (upload.status == UPLOAD_FILE_WRITE) {
         if (rescueOtaFailed) {
             return;
@@ -408,23 +500,16 @@ static void handleRescueOtaUpload() {
             Logger::error((String("Rescue OTA write failed: ") + rescueOtaError).c_str(), "RescueMode");
             Update.end();
         }
+        EspClass::wdtFeed();
     } else if (upload.status == UPLOAD_FILE_END) {
-        if (rescueOtaFailed) {
-            return;
-        }
-
-        // end(true) is deliberate: a multipart upload never announces its length up front, so
-        // begin() reserved maxSize and the image is legitimately shorter than that reservation.
-        if (Update.end(true)) {
-            Logger::info("Rescue OTA upload finished", "RescueMode");
-        } else {
-            rescueOtaFailed = true;
-            rescueOtaError = Update.getErrorString();
-            Logger::error((String("Rescue Update.end failed: ") + rescueOtaError).c_str(), "RescueMode");
-        }
+        handleRescueOtaEnd(upload);
     } else if (upload.status == UPLOAD_FILE_ABORTED) {
         Update.end();
+        if (rescueOtaMode == U_FS) {
+            LittleFS.begin();
+        }
         rescueOtaFailed = true;
+        rescueOtaCompleted = false;
         rescueOtaError = "Upload aborted";
         Logger::error("Rescue OTA upload aborted", "RescueMode");
     }
@@ -442,17 +527,20 @@ static void handleRescueOtaUpload() {
 static void handleRescueOtaFinished() {
     JsonDocument doc;
 
-    const bool failed = rescueOtaFailed || Update.hasError();
+    const bool failed = rescueOtaFailed || !rescueOtaCompleted || Update.hasError();
 
     if (failed) {
         String message = rescueOtaError;
         if (message.length() == 0) {
-            message = Update.getErrorString();
+            message = Update.hasError() ? Update.getErrorString() : String("No firmware data received");
         }
 
         doc["status"] = "error";
         doc["message"] = message;
     } else {
+        // Clear crash counters before restarting so the newly flashed image
+        // boots normally instead of landing straight back in Rescue Mode.
+        RescueMode::markBootStable();
         doc["status"] = "ok";
         doc["message"] = "OTA update successful, rebooting...";
     }
@@ -522,6 +610,9 @@ static auto handleRescueFactoryReset() -> void {
     configManager.secure.remove("wifi_password");
     configManager.secure.remove("web_password");
 
+    // Reset crash counters too so the next reboot exits Rescue Mode cleanly.
+    RescueMode::markBootStable();
+
     doc["status"] = removedConfig ? "ok" : "error";
     doc["message"] = removedConfig ? "Settings cleared, uploaded files kept" : "Failed to remove config";
 
@@ -538,6 +629,11 @@ static auto handleRescueFactoryReset() -> void {
  * @brief Register rescue API endpoints (no auth)
  */
 auto RescueMode::registerRescueApi() -> void {
+    // GET / — embedded no-LittleFS recovery web UI (no auth)
+    rescueWebserver->raw().on("/", HTTP_GET, []() {
+        rescueWebserver->raw().send_P(HTTP_CODE_OK, "text/html", RESCUE_HTML);
+    });
+
     // GET /api/v1/rescue/status — debug info (no auth)
     rescueWebserver->raw().on("/api/v1/rescue/status", HTTP_GET, handleRescueStatus);
 

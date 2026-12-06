@@ -25,11 +25,13 @@
 
 #include "wireless/WiFiManager.h"
 #include "display/DisplayManager.h"
+#include "screens/ScreenManager.h"
 
-static constexpr int LOADING_BAR_TEXT_X = 20;
-static constexpr int LOADING_BAR_TEXT_Y = 60;
-static constexpr int LOADING_BAR_Y = 110;
-static constexpr int LOADING_DELAY_MS = 1000;
+static constexpr int LOADING_BAR_TEXT_X = 10;
+static constexpr int LOADING_BAR_TEXT_Y = 50;
+static constexpr int LOADING_BAR_Y = 120;
+static constexpr uint32_t AP_RETRY_INTERVAL_MS = 300000UL;
+static constexpr uint32_t AP_RETRY_TIMEOUT_MS = 8000UL;
 
 /**
  * @brief Maximum number of attempts to connect to a wifi network
@@ -50,7 +52,10 @@ static constexpr uint32_t CONNECTION_DELAY_MS = 500;
  * @param apPass The password for the WiFi access point mode
  */
 WiFiManager::WiFiManager(const char* staSsid, const char* staPass, const char* apSsid, const char* apPass)
-    : _staSsid(staSsid), _staPass(staPass), _apSsid(apSsid), _apPass(apPass) {}
+    : _staSsid(staSsid != nullptr ? staSsid : ""),
+      _staPass(staPass != nullptr ? staPass : ""),
+      _apSsid(apSsid),
+      _apPass(apPass) {}
 
 auto WiFiManager::begin() -> void {
     if (!startStationMode()) {
@@ -59,8 +64,49 @@ auto WiFiManager::begin() -> void {
 
     Logger::info("Wifi active", "WiFiManager");
     Logger::info(String("Mode : " + String(_apMode ? "AP" : "STA")).c_str(), "WiFiManager");
-    Logger::info(String("SSID : " + String(_apMode ? _apSsid : _staSsid)).c_str(), "WiFiManager");
+    Logger::info(String("SSID : " + (_apMode ? String(_apSsid) : _staSsid)).c_str(), "WiFiManager");
     Logger::info(String("IP   : " + getIP().toString()).c_str(), "WiFiManager");
+}
+
+/**
+ * @brief Periodically retry STA when running in AP fallback mode with saved credentials
+ *
+ * Allows the device to self-heal after a power outage where the router boots
+ * more slowly than the ESP8266. Only attempts reconnect while zero clients are
+ * attached to the setup AP so an active configuration session is never dropped.
+ */
+auto WiFiManager::loop() -> void {
+    if (!_apMode || _staSsid.isEmpty()) {
+        return;
+    }
+
+    if (static_cast<int32_t>(millis() - _nextApRetryMs) < 0) {
+        return;
+    }
+
+    _nextApRetryMs = millis() + AP_RETRY_INTERVAL_MS;
+
+    if (WiFi.softAPgetStationNum() > 0) {
+        return;
+    }
+
+    Logger::info("AP fallback retry: attempting saved WiFi STA", "WiFiManager");
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(_staSsid.c_str(), _staPass.c_str());
+
+    const uint32_t start = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - start) < AP_RETRY_TIMEOUT_MS) {
+        delay(CONNECTION_DELAY_MS);
+        EspClass::wdtFeed();
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+        _apMode = false;
+        Logger::info((String("Recovered STA connection: ") + WiFi.localIP().toString()).c_str(), "WiFiManager");
+        return;
+    }
+
+    startAccessPointMode();
 }
 
 /**
@@ -69,14 +115,21 @@ auto WiFiManager::begin() -> void {
  * @return true if the device successfully connects to the WiFi network false otherwise
  */
 auto WiFiManager::startStationMode() -> bool {
+    if (_staSsid.isEmpty()) {
+        Logger::info("No WiFi SSID configured, skipping STA connect", "WiFiManager");
+        return false;
+    }
+
     WiFi.mode(WIFI_STA);
-    WiFi.begin(_staSsid, _staPass);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(_staSsid.c_str(), _staPass.c_str());
     int attempts = 0;
 
     Logger::info("Connecting to WiFi...", "WiFiManager");
 
     while (WiFi.status() != WL_CONNECTED && attempts < MAX_CONNECTION_ATTEMPTS) {
         delay(CONNECTION_DELAY_MS);
+        EspClass::wdtFeed();
         attempts++;
     }
 
@@ -160,47 +213,71 @@ auto WiFiManager::collectScanResults(JsonArray& out) -> int8_t {
 auto WiFiManager::connectToNetwork(const char* ssid, const char* pass, uint32_t timeoutMs) -> bool {
     Logger::info(String("Connecting to " + String(ssid)).c_str(), "WiFiManager");
 
-    constexpr int total_steps = 2;
-    int step = 0;
+    const bool wasSuspended = ScreenManager::isSuspended();
+    if (!wasSuspended) {
+        ScreenManager::suspend();
+    }
 
     DisplayManager::clearScreen();
-    DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y, "Wifi connecting...", 2, LCD_WHITE,
+    DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y, "WiFi connecting...", 2, LCD_WHITE,
                                     LCD_BLACK, true);
-    DisplayManager::drawLoadingBar(static_cast<float>(step) / static_cast<float>(total_steps), LOADING_BAR_Y);
+    DisplayManager::drawLoadingBar(0.0F, LOADING_BAR_Y);
 
     WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
     WiFi.begin(ssid, pass);
 
-    uint32_t start = millis();
+    const uint32_t start = millis();
 
     while (WiFi.status() != WL_CONNECTED && (millis() - start) < timeoutMs) {
         delay(CONNECTION_DELAY_MS);
-        DisplayManager::drawLoadingBar(static_cast<float>(step) / static_cast<float>(total_steps), LOADING_BAR_Y);
+        EspClass::wdtFeed();
+        const float progress =
+            (timeoutMs > 0) ? (static_cast<float>(millis() - start) / static_cast<float>(timeoutMs)) : 0.5F;
+        DisplayManager::drawLoadingBar(progress, LOADING_BAR_Y);
     }
-
-    step++;
 
     if (WiFi.status() == WL_CONNECTED) {
         _apMode = false;
+        _staSsid = (ssid != nullptr) ? ssid : "";
+        _staPass = (pass != nullptr) ? pass : "";
 
         Logger::info(String("Connected: " + WiFi.localIP().toString()).c_str(), "WiFiManager");
-        DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y, "Connected !", 2, LCD_WHITE, LCD_BLACK,
+        DisplayManager::clearScreen();
+        DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y, "Connected!", 2, LCD_GREEN, LCD_BLACK,
                                         true);
-        DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y + ONE_LINE_SPACE,
+        DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y + TWO_LINES_SPACE,
                                         "IP: " + WiFi.localIP().toString(), 2, LCD_WHITE, LCD_BLACK, true);
 
-        DisplayManager::drawLoadingBar(1.0F, LOADING_BAR_Y);
+        DisplayManager::drawLoadingBar(1.0F, LOADING_BAR_Y + TWO_LINES_SPACE);
+
+        if (!wasSuspended) {
+            // Brief pause so the IP is legible on screen before resuming the active theme.
+            constexpr uint32_t IP_DISPLAY_MS = 2500;
+            constexpr uint32_t IP_POLL_MS = 100;
+            const uint32_t shownAt = millis();
+            while ((millis() - shownAt) < IP_DISPLAY_MS) {
+                delay(IP_POLL_MS);
+                EspClass::wdtFeed();
+            }
+            ScreenManager::resume();
+        }
 
         return true;
     }
 
-    DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y, "Failed to connect!", 2, LCD_WHITE,
-                                    LCD_BLACK, true);
+    DisplayManager::clearScreen();
+    DisplayManager::drawTextWrapped(LOADING_BAR_TEXT_X, LOADING_BAR_TEXT_Y, "Failed to connect!", 2, LCD_RED, LCD_BLACK,
+                                    true);
     Logger::warn("Failed to connect to WiFi", "WiFiManager");
 
     DisplayManager::drawLoadingBar(1.0F, LOADING_BAR_Y);
 
     startAccessPointMode();
+
+    if (!wasSuspended) {
+        ScreenManager::resume();
+    }
 
     return false;
 }
@@ -219,6 +296,7 @@ auto WiFiManager::startAccessPointMode() -> bool {
     WiFi.softAP(_apSsid, _apPass);
 
     _apMode = true;
+    _nextApRetryMs = millis() + AP_RETRY_INTERVAL_MS;
 
     return true;
 }

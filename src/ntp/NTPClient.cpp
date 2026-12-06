@@ -21,6 +21,7 @@
  */
 
 #include "ntp/NTPClient.h"
+#include <coredecls.h>
 #include <ctime>
 #include <array>
 #include <lwip/apps/sntp.h>
@@ -38,24 +39,29 @@ static constexpr const char* TAG = "NTPClient";
 static constexpr const char* DEFAULT_NTP_SERVER1 = "pool.ntp.org";
 
 /**
- * @brief miliseconds per second
+ * @brief Milliseconds per second
  */
-static constexpr unsigned long MILLIS_PER_SECOND = 1000UL;
+static constexpr uint32_t MILLIS_PER_SECOND = 1000UL;
 
 /**
- * @brief Default NTP timeout in milliseconds
+ * @brief Non-blocking SNTP sync timeout in milliseconds
  */
-static constexpr unsigned long DEFAULT_NTP_TIMEOUT_MS = 10000UL;
+static constexpr uint32_t DEFAULT_NTP_TIMEOUT_MS = 10000UL;
 
 /**
- * @brief Poll delay in milliseconds
+ * @brief Manual sync wait budget in milliseconds
  */
-static constexpr unsigned long POLL_DELAY_MS = 200UL;
+static constexpr uint32_t MANUAL_SYNC_TIMEOUT_MS = 4000UL;
 
 /**
- * @brief Retry base delay in milliseconds
+ * @brief Retry delay after a failed sync attempt
  */
-static constexpr unsigned long RETRY_BASE_DELAY_MS = 500UL;
+static constexpr uint32_t RETRY_INTERVAL_MS = 60000UL;
+
+/**
+ * @brief Poll delay for manual sync wait
+ */
+static constexpr uint32_t POLL_DELAY_MS = 100UL;
 
 /**
  * @brief Reasonable epoch time to 2020/09/13
@@ -72,6 +78,14 @@ static constexpr size_t STATUS_BUFFER_SIZE = 64U;
  */
 static constexpr int TM_YEAR_BASE = 1900;
 
+namespace {
+// Set by ESP8266's settimeofday_cb whenever SNTP genuinely updates the clock.
+// Without this, checking time(nullptr) > REASONABLE_EPOCH on a periodic or
+// manual re-sync immediately succeeds on the stale clock and kills SNTP before
+// any packet is exchanged.
+volatile bool sntpTimeUpdated = false;
+}  // namespace
+
 NTPClient::NTPClient() = default;
 
 /**
@@ -85,31 +99,106 @@ void NTPClient::begin(uint32_t syncIntervalSeconds, uint8_t maxRetries) {
     _syncIntervalSeconds = syncIntervalSeconds;
     _maxRetries = maxRetries;
     _lastStatus = "not started";
+    _syncInFlight = false;
     _nextSyncAttemptMs = millis();
+
+    settimeofday_cb([]() { sntpTimeUpdated = true; });
 
     Logger::info("NTP client initialized", TAG);
 }
 
 /**
- * @brief Main loop to handle periodic NTP sync
+ * @brief Start a non-blocking SNTP query
+ */
+void NTPClient::startSyncAttempt() {
+    const char* srv = configManager.getNtpServer();
+    const char* server1 = (srv != nullptr && srv[0] != '\0') ? srv : DEFAULT_NTP_SERVER1;
+    const char* server2 = (srv != nullptr && srv[0] != '\0') ? DEFAULT_NTP_SERVER1 : nullptr;
+
+    sntp_stop();
+    sntpTimeUpdated = false;
+
+    if (server2 != nullptr) {
+        configTime(0, 0, server1, server2);
+    } else {
+        configTime(0, 0, server1);
+    }
+
+    _syncInFlight = true;
+    _syncStartedMs = millis();
+    _lastStatus = "syncing";
+    Logger::info("Starting NTP sync...", TAG);
+}
+
+/**
+ * @brief Record a completed SNTP sync and stop the background timer
+ */
+void NTPClient::completeSync(time_t now) {
+    _syncInFlight = false;
+    _lastSync = now;
+    _lastOk = true;
+    const auto intervalMs = static_cast<uint32_t>(_syncIntervalSeconds * MILLIS_PER_SECOND);
+    _nextSyncAttemptMs = static_cast<uint32_t>(millis()) + intervalMs;
+
+    std::array<char, STATUS_BUFFER_SIZE> buf{};
+    struct tm parts {};
+    if (gmtime_r(&now, &parts) != nullptr) {
+        snprintf(buf.data(), buf.size(), "Synced (UTC): %04d-%02d-%02d %02d:%02d:%02d", parts.tm_year + TM_YEAR_BASE,
+                 parts.tm_mon + 1, parts.tm_mday, parts.tm_hour, parts.tm_min, parts.tm_sec);
+        _lastStatus = buf.data();
+    } else {
+        _lastStatus = "Synced";
+    }
+
+    sntp_stop();
+    Logger::info(_lastStatus.c_str(), TAG);
+}
+
+/**
+ * @brief Main loop to handle periodic non-blocking NTP sync
  *
  * @return void
  */
 void NTPClient::loop() {
     if (!WiFiManager::isConnected()) {
+        if (_syncInFlight) {
+            sntp_stop();
+            _syncInFlight = false;
+        }
         _lastStatus = "network unavailable";
         return;
     }
 
-    unsigned long nowMs = millis();
-    if (nowMs >= _nextSyncAttemptMs) {
-        performSync();
-        _nextSyncAttemptMs = nowMs + (_syncIntervalSeconds * MILLIS_PER_SECOND);
+    const uint32_t nowMs = millis();
+
+    if (_syncInFlight) {
+        const time_t now = time(nullptr);
+        if (sntpTimeUpdated && now > REASONABLE_EPOCH) {
+            completeSync(now);
+            return;
+        }
+
+        if ((nowMs - _syncStartedMs) >= DEFAULT_NTP_TIMEOUT_MS) {
+            sntp_stop();
+            _syncInFlight = false;
+            _lastOk = false;
+            _lastStatus = "sync timed out";
+            _nextSyncAttemptMs = nowMs + RETRY_INTERVAL_MS;
+            Logger::warn("NTP sync timed out, will retry", TAG);
+        }
+
+        return;
+    }
+
+    if (static_cast<int32_t>(nowMs - _nextSyncAttemptMs) >= 0) {
+        startSyncAttempt();
     }
 }
 
 /**
  * @brief Trigger an immediate NTP sync
+ *
+ * Bounded to a single short wait so a web API call never stalls for 30s+.
  *
  * @return true if sync was successful false otherwise
  */
@@ -123,77 +212,29 @@ auto NTPClient::syncNow() -> bool {
         return false;
     }
 
-    performSync();
+    startSyncAttempt();
 
-    return _lastOk;
-}
-
-/**
- * @brief Perform the NTP synchronization
- *
- * @return void
- */
-void NTPClient::performSync() {
-    Logger::info("Starting NTP sync...", TAG);
-
-    int attempt = 0;
-    time_t now = 0;
-
-    while (attempt < _maxRetries) {
-        attempt++;
-        const char* srv = configManager.getNtpServer();
-        const char* server1 = (srv != nullptr && srv[0] != '\0') ? srv : DEFAULT_NTP_SERVER1;
-        const char* server2 = (srv != nullptr && srv[0] != '\0') ? DEFAULT_NTP_SERVER1 : nullptr;
-
-        if (server2 != nullptr) {
-            configTime(0, 0, server1, server2);
-        } else {
-            configTime(0, 0, server1);
+    const uint32_t start = millis();
+    while ((millis() - start) < MANUAL_SYNC_TIMEOUT_MS) {
+        const time_t now = time(nullptr);
+        if (sntpTimeUpdated && now > REASONABLE_EPOCH) {
+            completeSync(now);
+            return true;
         }
 
-        unsigned long start = millis();
-        const unsigned long timeoutMs = DEFAULT_NTP_TIMEOUT_MS;
-
-        while ((millis() - start) < timeoutMs) {
-            now = time(nullptr);
-
-            if (now > REASONABLE_EPOCH) {
-                break;
-            }
-
-            delay(static_cast<unsigned long>(POLL_DELAY_MS));
-        }
-
-        if (now > REASONABLE_EPOCH) {
-            _lastSync = now;
-            _lastOk = true;
-            std::array<char, STATUS_BUFFER_SIZE> buf;
-            struct tm* tm_info = localtime(&now);
-
-            snprintf(buf.data(), buf.size(), "Synced: %04d-%02d-%02d %02d:%02d:%02d", tm_info->tm_year + TM_YEAR_BASE,
-                     tm_info->tm_mon + 1, tm_info->tm_mday, tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec);
-            _lastStatus = buf.data();
-
-            Logger::info(_lastStatus.c_str(), TAG);
-
-            sntp_stop();
-
-            return;
-        }
-
-        std::array<char, STATUS_BUFFER_SIZE> retryBuf;
-        snprintf(retryBuf.data(), retryBuf.size(), "NTP sync attempt %d failed", attempt);
-        Logger::warn(retryBuf.data(), TAG);
-
-        delay(static_cast<unsigned long>(RETRY_BASE_DELAY_MS) * static_cast<unsigned long>(attempt));
+        delay(POLL_DELAY_MS);
+        EspClass::wdtFeed();
     }
 
+    sntp_stop();
+    _syncInFlight = false;
     _lastOk = false;
     _lastStatus = "sync failed";
+    _nextSyncAttemptMs = millis() + RETRY_INTERVAL_MS;
 
-    sntp_stop();
+    Logger::error("Manual NTP sync timed out", TAG);
 
-    Logger::error("NTP sync failed after retries", TAG);
+    return false;
 }
 
 /**

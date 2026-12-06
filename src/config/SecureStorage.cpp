@@ -174,8 +174,15 @@ auto const SecureStorage::flushToEEPROM() -> bool {
     const size_t headerSize = 6;
     size_t payloadMax = _eepromSize - headerSize;
 
+    const size_t needed = measureJson(_doc);
+    if (needed == 0 || needed > payloadMax) {
+        Logger::error("Serialized NVS too large for EEPROM", "SecureStorage");
+
+        return false;
+    }
+
     String out;
-    out.reserve(static_cast<int>(payloadMax));
+    out.reserve(static_cast<unsigned int>(needed + 1));
     size_t written = serializeJson(_doc, out);
 
     if (written == 0 || written > payloadMax) {
@@ -226,7 +233,13 @@ auto SecureStorage::put(const char* key, const char* value) -> bool {
         };
     }
 
-    _doc[key] = value;
+    const char* safeValue = (value != nullptr) ? value : "";
+    const char* existing = _doc[key];  // NOLINT(readability-misplaced-array-index)
+    if (existing != nullptr && strcmp(existing, safeValue) == 0) {
+        return true;
+    }
+
+    _doc[key] = safeValue;  // NOLINT(readability-misplaced-array-index)
 
     return flushToEEPROM();
 }
@@ -243,6 +256,10 @@ auto SecureStorage::remove(const char* key) -> bool {
         if (!begin()) {
             return false;
         }
+    }
+
+    if (_doc[key].isNull()) {  // NOLINT(readability-misplaced-array-index)
+        return true;
     }
 
     _doc.remove(key);

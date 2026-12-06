@@ -3,15 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Network</title>
+    <title>Network — GeekMagicO</title>
     <link rel="stylesheet" href="./css/pico.min.css" />
     <link rel="stylesheet" href="./css/style.css" />
-    <script src="./js/alpinejs.min.js" defer></script>
     <script src="./js/utils.js"></script>
+    <script src="./js/alpinejs.min.js" defer></script>
     <script src="./js/themeSwitcher.js"></script>
-    <script src="./js/fileManager.js"></script>
     <script src="./js/pageHandlers.js"></script>
-    <script src="./js/otaUploadHandler.js"></script>
     <script src="./js/main.js"></script>
   </head>
   <body>
@@ -19,47 +17,99 @@
     <main class="container">
       <section x-data="networkPage()" x-init="init()">
         <div class="gm-section">
-          <h2>1. Set your city first</h2>
-          <p class="gm-hint">
-            Used for weather and, in automatic mode, for the timezone.
-          </p>
-          <div class="gm-row">
-            <label for="city">Input your city location:</label>
-            <input id="city" type="text" x-model="city" placeholder="vienna" />
+          <div class="gm-section-head">
+            <h2>Connection Status</h2>
+            <span
+              class="gm-badge"
+              :class="connected ? 'is-ok' : 'is-warn'"
+              x-text="connected ? 'Connected' : (apMode ? 'Setup AP Mode' : 'Disconnected')"
+            ></span>
           </div>
-          <p class="gm-hint">
-            Location example: for the capital city of Korea, enter
-            <code>Seoul</code>. A numeric OpenWeatherMap city ID also works.
-          </p>
-          <button class="gm-save" @click="saveCity()">Save</button>
-          <p class="gm-status" x-text="cityStatus"></p>
+          <div class="gm-stats">
+            <div class="gm-stat">
+              <span class="gm-stat-label">Network</span>
+              <span class="gm-stat-value" x-text="connected ? connectedSsid : (apMode ? 'GeekMagicO AP' : '—')"></span>
+            </div>
+            <div class="gm-stat">
+              <span class="gm-stat-label">IP Address</span>
+              <span class="gm-stat-value" x-text="ip || '—'"></span>
+            </div>
+            <div class="gm-stat" x-show="connected && rssi">
+              <span class="gm-stat-label">Signal</span>
+              <span class="gm-stat-value">
+                <span class="gm-sig" aria-hidden="true">
+                  <i :class="signalLevel(rssi) >= 1 && 'on'"></i>
+                  <i :class="signalLevel(rssi) >= 2 && 'on'"></i>
+                  <i :class="signalLevel(rssi) >= 3 && 'on'"></i>
+                  <i :class="signalLevel(rssi) >= 4 && 'on'"></i>
+                </span>
+                <span x-text="rssi + ' dBm'"></span>
+              </span>
+            </div>
+          </div>
         </div>
 
         <div class="gm-section">
-          <h2>2. Set internet connection</h2>
-          <div class="gm-upload-actions">
-            <button @click="scan()" x-bind:disabled="scanning">
-              <span x-show="!scanning">Rescan</span>
+          <h2>1. City Location</h2>
+          <p class="gm-hint">
+            Used for weather and, in automatic mode, for timezone detection.
+            UTF-8 city names (e.g. <code>München</code>, <code>Seoul</code>) and
+            numeric OpenWeatherMap city IDs are supported.
+          </p>
+          <div class="gm-row">
+            <label for="city">City or OWM ID</label>
+            <input
+              id="city"
+              type="text"
+              x-model="city"
+              placeholder="e.g. Vienna"
+              @keydown.enter.prevent="saveCity()"
+            />
+          </div>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveCity()">Save</button>
+          </div>
+          <p class="gm-status" :class="cityOk ? 'is-ok' : 'is-err'" x-text="cityStatus"></p>
+        </div>
+
+        <div class="gm-section">
+          <div class="gm-section-head">
+            <h2>2. WiFi Setup</h2>
+            <button @click="scan()" x-bind:disabled="scanning" class="secondary">
+              <span x-show="!scanning">Scan Networks</span>
               <span x-show="scanning">Scanning…</span>
             </button>
           </div>
-          <p class="gm-danger">
-            Select a WiFi network with a strong signal. 2.4GHz only — the
-            ESP8266 has no 5GHz radio.
+          <p class="gm-hint">
+            Select a strong <strong>2.4 GHz</strong> network — the ESP8266 has no 5 GHz radio.
           </p>
 
           <div class="gm-scroll" x-show="networks.length">
             <table>
               <thead>
-                <tr><th>SSID</th><th>Signal</th><th></th></tr>
+                <tr>
+                  <th>SSID</th>
+                  <th>Security</th>
+                  <th>Signal</th>
+                  <th></th>
+                </tr>
               </thead>
               <tbody>
                 <template x-for="(net, i) in networks" :key="net.ssid + '-' + i">
                   <tr>
                     <td x-text="net.ssid"></td>
-                    <td x-text="(net.rssi || 0) + ' dBm'"></td>
+                    <td x-text="net.enc === 7 ? 'Open' : 'Secured'"></td>
+                    <td>
+                      <span class="gm-sig" aria-hidden="true">
+                        <i :class="signalLevel(net.rssi) >= 1 && 'on'"></i>
+                        <i :class="signalLevel(net.rssi) >= 2 && 'on'"></i>
+                        <i :class="signalLevel(net.rssi) >= 3 && 'on'"></i>
+                        <i :class="signalLevel(net.rssi) >= 4 && 'on'"></i>
+                      </span>
+                      <span x-text="(net.rssi || 0) + ' dBm'"></span>
+                    </td>
                     <td style="text-align: right">
-                      <button @click="use(net)">Use</button>
+                      <button class="secondary" @click="use(net)">Use</button>
                     </td>
                   </tr>
                 </template>
@@ -68,32 +118,33 @@
           </div>
 
           <div class="gm-row">
-            <label for="ssid">WiFi Name:</label>
+            <label for="ssid">WiFi Name (SSID)</label>
             <input id="ssid" type="text" x-model="ssid" autocomplete="off" />
           </div>
           <div class="gm-row">
-            <label for="wifipass">WiFi Password:</label>
+            <label for="wifipass">WiFi Password</label>
             <input
               id="wifipass"
               :type="showPassword ? 'text' : 'password'"
               x-model="password"
               autocomplete="off"
+              @keydown.enter.prevent="connect()"
             />
-            <label style="min-width: auto">
-              <input type="checkbox" x-model="showPassword" /> show
+            <label class="gm-inline-label">
+              <input type="checkbox" x-model="showPassword" /> Show
             </label>
           </div>
-          <button class="gm-save" @click="connect()">Save</button>
-          <p class="gm-status" x-text="wifiStatus"></p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="connect()" x-bind:disabled="connecting">
+              <span x-show="!connecting">Connect &amp; Save</span>
+              <span x-show="connecting">Connecting…</span>
+            </button>
+          </div>
+          <p class="gm-status" :class="wifiOk ? 'is-ok' : 'is-err'" x-text="wifiStatus"></p>
 
-          <p class="gm-warn">
-            After connecting successfully the "GeekMagicO" hotspot is turned
-            off and the new IP address is shown on the screen. Connect your
-            phone or computer to the same WiFi and open that address to keep
-            changing settings.
-          </p>
-          <p class="gm-hint" x-show="connected">
-            Currently connected — IP <span x-text="ip"></span>
+          <p class="gm-warn" x-show="apMode">
+            Once connected, the <strong>GeekMagicO</strong> setup hotspot turns off and the new IP
+            appears on the screen. Rejoin your home WiFi and open that address to continue.
           </p>
         </div>
       </section>

@@ -36,6 +36,18 @@ ConfigManager::ConfigManager(const char* filename) : filename(filename), secure(
  * @return true if the configuration was successfully loaded and parsed false otherwise
  */
 auto ConfigManager::load() -> bool {
+    // Always restore WiFi credentials from EEPROM first so they survive a
+    // missing, empty, or freshly flashed LittleFS config.json.
+    if (secure.get("api_token", "").length() != 0) {
+        secure.remove("api_token");
+        Logger::info("Removed obsolete api_token from SecureStorage", "ConfigManager");
+    }
+
+    String nvs_ssid = secure.get("wifi_ssid", "");
+    String nvs_password = secure.get("wifi_password", "");
+    this->ssid = nvs_ssid.c_str();
+    this->password = nvs_password.c_str();
+
     if (!LittleFS.begin()) {
         Logger::error("Failed to mount LittleFS", "ConfigManager");
         return false;
@@ -47,28 +59,29 @@ auto ConfigManager::load() -> bool {
         return false;
     }
 
-    size_t size = file.size();
-    if (size == 0) {
+    if (file.size() == 0) {
         Logger::warn("Config file is empty", "ConfigManager");
         file.close();
         return false;
     }
 
-    std::unique_ptr<char[]> buf(new char[size + 1]);
-    file.readBytes(buf.get(), size);
-    buf[size] = '\0';
+    // Stream straight from LittleFS rather than buffering the whole file on heap.
+    JsonDocument doc;
+    DeserializationError error = deserializeJson(doc, file);
     file.close();
 
-    JsonDocument doc;
-    DeserializationError error = deserializeJson(doc, buf.get());
     if (error) {
         Logger::error(("Failed to parse config file : " + String(error.c_str())).c_str(), "ConfigManager");
         return false;
     }
 
-    String ssid = doc["wifi_ssid"] | "";
-    String password = doc["wifi_password"] | "";
+    String fileSsid = doc["wifi_ssid"] | "";
+    String filePassword = doc["wifi_password"] | "";
     String ntp_server_cfg = doc["ntp_server"] | "";
+
+    if (ntp_server_cfg.length() != 0) {
+        this->ntp_server = ntp_server_cfg.c_str();
+    }
 
     this->lcd_rotation = doc["lcd_rotation"] | lcd_rotation;
 
@@ -85,34 +98,18 @@ auto ConfigManager::load() -> bool {
 
     settingsFromJson(doc.as<JsonObjectConst>(), this->settings);
 
-    // The bearer API token was removed in GeekMagicO. Purge any value left
-    // behind by an older build so upgraded devices stop carrying the secret.
-    if (secure.get("api_token", "").length() != 0) {
-        secure.remove("api_token");
-        Logger::info("Removed obsolete api_token from SecureStorage", "ConfigManager");
-    }
-
-    String nvs_ssid = secure.get("wifi_ssid", "");
-    String nvs_password = secure.get("wifi_password", "");
-
-    if ((ssid.length() != 0 && nvs_ssid.length() == 0) || (password.length() != 0 && nvs_password.length() == 0)) {
-        secure.put("wifi_ssid", ssid.c_str());
-        secure.put("wifi_password", password.c_str());
+    if ((fileSsid.length() != 0 && nvs_ssid.length() == 0) ||
+        (filePassword.length() != 0 && nvs_password.length() == 0)) {
+        secure.put("wifi_ssid", fileSsid.c_str());
+        secure.put("wifi_password", filePassword.c_str());
 
         this->ssid = secure.get("wifi_ssid").c_str();
         this->password = secure.get("wifi_password").c_str();
-
-        if (ntp_server_cfg.length() != 0) {
-            this->ntp_server = ntp_server_cfg.c_str();
-        }
 
         // Ensure we delete the wifi credentials from the json config after migrating
         ConfigManager::save();
 
         Logger::info("WiFi credentials migrated to SecureStorage", "ConfigManager");
-    } else {
-        this->ssid = secure.get("wifi_ssid").c_str();
-        this->password = secure.get("wifi_password").c_str();
     }
 
     return true;
@@ -263,10 +260,11 @@ auto ConfigManager::save() -> bool {
         return false;
     }
 
-    File file = LittleFS.open(filename.c_str(), "w");
+    const String tmpPath = String(filename.c_str()) + ".tmp";
+    File file = LittleFS.open(tmpPath, "w");
 
     if (!file) {
-        Logger::error("Failed to open config file for writing", "ConfigManager");
+        Logger::error("Failed to open temp config file for writing", "ConfigManager");
 
         return false;
     }
@@ -294,11 +292,19 @@ auto ConfigManager::save() -> bool {
     if (serializeJson(doc, file) == 0) {
         Logger::error("Failed to write config file", "ConfigManager");
         file.close();
+        LittleFS.remove(tmpPath);
 
         return false;
     }
 
     file.close();
+    if (!LittleFS.rename(tmpPath, filename.c_str())) {
+        Logger::error("Failed to replace config file", "ConfigManager");
+        LittleFS.remove(tmpPath);
+
+        return false;
+    }
+
     Logger::info("Configuration saved", "ConfigManager");
 
     return true;

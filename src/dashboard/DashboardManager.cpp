@@ -88,8 +88,9 @@ void updateTileValue(uint8_t index, int16_t xPos, int16_t yPos, float value, uin
     auto* gfx = DisplayManager::getGfx();
     gfx->fillRect(xPos + 8, yPos + 25, 78, 35, COLOR_PANEL);
     gfx->setTextColor(LCD_WHITE, COLOR_PANEL);
-    gfx->setTextSize(3);
-    gfx->setCursor(xPos + 11, yPos + 28);
+    const bool compact = std::strlen(valueText.data()) > 4;
+    gfx->setTextSize(compact ? 2 : 3);
+    gfx->setCursor(xPos + 11, compact ? (yPos + 33) : (yPos + 28));
     gfx->print(valueText.data());
     std::strncpy(lastValues[index].data(), valueText.data(), lastValues[index].size() - 1);
     lastValues[index].back() = '\0';
@@ -143,9 +144,12 @@ auto fetchMetrics() -> bool {
     WiFiClient client;
     HTTPClient http;
     http.setTimeout(FETCH_TIMEOUT_MS);
+    http.setReuse(false);
+    http.useHTTP10(true);
     if (!http.begin(client, metricsUrl)) {
         return false;
     }
+    EspClass::wdtFeed();
     const int status = http.GET();
     if (status != HTTP_CODE_OK) {
         http.end();
@@ -154,6 +158,7 @@ auto fetchMetrics() -> bool {
     JsonDocument doc;
     const DeserializationError error = deserializeJson(doc, http.getStream());
     http.end();
+    EspClass::wdtFeed();
     const bool responseOk = !error && doc["ok"].as<bool>();
     if (responseOk) {
         data.gpuUsage = doc["gpu_usage"] | 0.0F;

@@ -21,6 +21,8 @@
  */
 
 #include <Arduino.h>
+#include <array>
+#include <cmath>
 
 #include "screens/WeatherScreens.h"
 #include "screens/DrawUtils.h"
@@ -66,10 +68,78 @@ constexpr int16_t TEXT_RIGHT = 232;
 // NOLINTEND(readability-magic-numbers)
 
 /**
+ * @brief Round a temperature to integer degrees without producing "-0"
+ */
+auto roundTemp(float celsius) -> int {
+    const int rounded = static_cast<int>(std::lround(WeatherClient::toDisplayTemp(celsius)));
+    return (rounded == 0) ? 0 : rounded;
+}
+
+/**
  * @brief Format the current temperature for display
  */
 auto formatTemp(float celsius) -> String {
-    return String(WeatherClient::toDisplayTemp(celsius), 0) + String(WeatherClient::temperatureUnit());
+    return String(roundTemp(celsius)) + String(WeatherClient::temperatureUnit());
+}
+
+/**
+ * @brief Paint HH:MM with separate hour/minute colours and colon blink support
+ */
+void drawSplitClock(int16_t yPos, uint8_t size, const LocalTime& local, const TimeSettings& cfg, String& hourCache,
+                    String& minuteCache, bool& lastColonVisible, bool& colonPainted) {
+    auto* gfx = DisplayManager::getGfx();
+    if (gfx == nullptr) {
+        return;
+    }
+
+    const auto glyphW = static_cast<int16_t>(DrawUtils::GLYPH_W * size);
+    const auto startX = static_cast<int16_t>((PANEL_W - (5 * glyphW)) / 2);
+
+    std::array<char, 4> hourBuf{};
+    std::array<char, 4> minBuf{};
+    if (local.valid) {
+        snprintf(hourBuf.data(), hourBuf.size(), "%02d", TimeService::displayHour(local, cfg.format12h));
+        snprintf(minBuf.data(), minBuf.size(), "%02d", local.minute);
+    } else {
+        snprintf(hourBuf.data(), hourBuf.size(), "--");
+        snprintf(minBuf.data(), minBuf.size(), "--");
+    }
+
+    DrawUtils::cachedText(startX, yPos, String(hourBuf.data()), hourCache, size, cfg.hour_color, BG_COLOR, ALIGN_LEFT);
+    DrawUtils::cachedText(static_cast<int16_t>(startX + (3 * glyphW)), yPos, String(minBuf.data()), minuteCache, size,
+                          cfg.minute_color, BG_COLOR, ALIGN_LEFT);
+
+    const bool colonOn = !local.valid || TimeService::colonVisible(local, cfg.colon_blink);
+    if (colonOn != lastColonVisible || !colonPainted) {
+        lastColonVisible = colonOn;
+        colonPainted = true;
+        gfx->setTextSize(size);
+        gfx->setTextColor(colonOn ? cfg.minute_color : BG_COLOR, BG_COLOR);
+        gfx->setCursor(static_cast<int16_t>(startX + (2 * glyphW)), yPos);
+        gfx->print(':');
+    }
+}
+
+/**
+ * @brief Label for a forecast row (TODAY, TOMORROW, or weekday when clock is synced)
+ */
+auto forecastDayLabel(size_t index, const LocalTime& local) -> const char* {
+    static constexpr int DAYS_PER_WEEK = 7;
+    static constexpr std::array<const char*, DAYS_PER_WEEK> WEEKDAYS = {
+        "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
+    };
+
+    if (index == 0) {
+        return "TODAY";
+    }
+    if (index == 1) {
+        return "TOMORROW";
+    }
+    if (local.valid && local.weekday >= 0 && local.weekday < DAYS_PER_WEEK) {
+        return WEEKDAYS[(static_cast<size_t>(local.weekday) + index) % WEEKDAYS.size()];
+    }
+
+    return "IN 2 DAYS";
 }
 
 }  // namespace
@@ -84,12 +154,16 @@ auto formatTemp(float celsius) -> String {
 void WeatherClockScreen::enter() {
     DisplayManager::getGfx()->fillScreen(BG_COLOR);
 
-    _timeCache = "";
+    _hourCache = "";
+    _minuteCache = "";
+    _ampmCache = "";
     _dateCache = "";
     _tempCache = "";
     _conditionCache = "";
     _detailCache = "";
     _noDataCache = "";
+    _lastColonVisible = true;
+    _colonPainted = false;
     _iconCondition = 0xFF;
 }
 
@@ -103,8 +177,10 @@ void WeatherClockScreen::tick() {
     const TimeSettings& timeCfg = configManager.settings.time;
     const WeatherNow& weather = WeatherClient::current();
 
-    DrawUtils::cachedText(PANEL_W / 2, TIME_Y, TimeService::formatTime(local, timeCfg.format12h, false), _timeCache, 5,
-                          timeCfg.hour_color, BG_COLOR, ALIGN_CENTER);
+    drawSplitClock(TIME_Y, 5, local, timeCfg, _hourCache, _minuteCache, _lastColonVisible, _colonPainted);
+
+    const String ampm = (timeCfg.format12h && local.valid) ? (TimeService::isPm(local) ? "PM" : "AM") : "";
+    DrawUtils::cachedText(200, TIME_Y + 24, ampm, _ampmCache, 2, MUTED, BG_COLOR, ALIGN_LEFT);
 
     DrawUtils::cachedText(PANEL_W / 2, DATE_Y, TimeService::formatDate(local, timeCfg.date_format.c_str()), _dateCache,
                           2, MUTED, BG_COLOR, ALIGN_CENTER);
@@ -165,18 +241,24 @@ void WeatherForecastScreen::enter() {
     gfx->fillScreen(BG_COLOR);
 
     _headerCache = "";
+    _labelCache.fill(String());
     _rangeCache.fill(String());
     _conditionCache.fill(0xFF);
 
     gfx->fillRect(0, 0, PANEL_W, 30, 0x18E3);
-    DrawUtils::drawText(PANEL_W / 2, 11, "FORECAST", 2, LCD_WHITE, 0x18E3, ALIGN_CENTER);
+    // Size 2 text is 16px tall; y=7 centres it vertically inside the 30px header bar.
+    DrawUtils::drawText(PANEL_W / 2, 7, "FORECAST", 2, LCD_WHITE, 0x18E3, ALIGN_CENTER);
 
     // Fetching here rather than in tick() keeps the second HTTP request off
     // the loop for every theme that does not show a forecast.
-    if (!_fetched || (millis() - _lastFetchMs) > REFRESH_INTERVAL_MS) {
-        if (WiFiManager::isConnected() && WeatherClient::refreshForecast()) {
-            _fetched = true;
-            _lastFetchMs = millis();
+    const bool forecastMissing = !WeatherClient::forecast().valid;
+    if (forecastMissing || !_fetched || (millis() - _lastFetchMs) > REFRESH_INTERVAL_MS) {
+        if (WiFiManager::isConnected()) {
+            _lastAttemptMs = millis();
+            if (WeatherClient::refreshForecast()) {
+                _fetched = true;
+                _lastFetchMs = millis();
+            }
         }
     }
 }
@@ -188,15 +270,34 @@ void WeatherForecastScreen::enter() {
  */
 void WeatherForecastScreen::tick() {
     const WeatherForecast& forecast = WeatherClient::forecast();
+    const uint32_t nowMs = millis();
+
+    // Refresh periodically when the user stays on the forecast screen, and
+    // retry when WiFi becomes ready after boot.
+    if (WiFiManager::isConnected()) {
+        const bool dueRefresh = forecast.valid && _fetched && (nowMs - _lastFetchMs) > REFRESH_INTERVAL_MS;
+        const bool dueRetry = !forecast.valid && (nowMs - _lastAttemptMs) > RETRY_INTERVAL_MS;
+        if (dueRefresh || dueRetry) {
+            _lastAttemptMs = nowMs;
+            if (WeatherClient::refreshForecast()) {
+                _fetched = true;
+                _lastFetchMs = millis();
+            }
+        }
+    }
 
     if (!forecast.valid) {
         DrawUtils::cachedText(PANEL_W / 2, 110, "No forecast data", _headerCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
         return;
     }
 
-    static constexpr std::array<const char*, FORECAST_DAYS> LABELS = {"TODAY", "TOMORROW", "IN 2 DAYS"};
+    if (_headerCache.length() != 0) {
+        DrawUtils::cachedText(PANEL_W / 2, 110, "", _headerCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
+    }
+
+    const LocalTime local = TimeService::now();
     constexpr int16_t rowH = 66;
-    constexpr int16_t rowTop = 36;
+    constexpr int16_t rowTop = 40;
 
     for (size_t i = 0; i < FORECAST_DAYS; ++i) {
         const ForecastDay& day = forecast.days[i];
@@ -216,10 +317,10 @@ void WeatherForecastScreen::tick() {
 
         // +8/+24 rather than +6/+22: the label and range together span 40px,
         // which centres on the 56px icon's axis only from here.
-        DrawUtils::drawText(74, rowY + 8, LABELS[i], 1, MUTED, BG_COLOR, ALIGN_LEFT);
+        DrawUtils::cachedText(74, rowY + 8, String(forecastDayLabel(i, local)), _labelCache[i], 1, MUTED, BG_COLOR,
+                              ALIGN_LEFT);
 
-        const String range = String(WeatherClient::toDisplayTemp(day.maxC), 0) + "/" +
-                             String(WeatherClient::toDisplayTemp(day.minC), 0) +
+        const String range = String(roundTemp(day.maxC)) + "/" + String(roundTemp(day.minC)) +
                              String(WeatherClient::temperatureUnit());
         DrawUtils::cachedText(74, rowY + 24, range, _rangeCache[i], 3, ACCENT, BG_COLOR, ALIGN_LEFT);
     }
@@ -233,8 +334,12 @@ void WeatherForecastScreen::tick() {
 void SimpleWeatherClockScreen::enter() {
     DisplayManager::getGfx()->fillScreen(BG_COLOR);
 
-    _timeCache = "";
+    _hourCache = "";
+    _minuteCache = "";
+    _ampmCache = "";
     _tempCache = "";
+    _lastColonVisible = true;
+    _colonPainted = false;
 }
 
 /**
@@ -247,11 +352,13 @@ void SimpleWeatherClockScreen::tick() {
     const TimeSettings& timeCfg = configManager.settings.time;
     const WeatherNow& weather = WeatherClient::current();
 
-    DrawUtils::cachedText(PANEL_W / 2, 66, TimeService::formatTime(local, timeCfg.format12h, false), _timeCache, 6,
-                          timeCfg.hour_color, BG_COLOR, ALIGN_CENTER);
+    drawSplitClock(66, 6, local, timeCfg, _hourCache, _minuteCache, _lastColonVisible, _colonPainted);
 
     const String temp = weather.valid ? formatTemp(weather.tempC) : String("--");
     DrawUtils::cachedText(PANEL_W / 2, 140, temp, _tempCache, 4, ACCENT, BG_COLOR, ALIGN_CENTER);
+
+    const String ampm = (timeCfg.format12h && local.valid) ? (TimeService::isPm(local) ? "PM" : "AM") : "";
+    DrawUtils::cachedText(PANEL_W / 2, 188, ampm, _ampmCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
 }
 
 // NOLINTEND(readability-magic-numbers)

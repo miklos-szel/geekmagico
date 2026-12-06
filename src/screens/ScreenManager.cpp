@@ -145,7 +145,9 @@ void ScreenManager::showTheme(uint8_t theme) {
         return;
     }
 
-    SCREENS[activeIndex]->leave();
+    if (enteredAtMs != 0) {
+        SCREENS[activeIndex]->leave();
+    }
 
     activeIndex = target;
     enteredAtMs = millis();
@@ -174,6 +176,9 @@ auto ScreenManager::activeThemeName() -> const char* { return SCREENS[activeInde
 /**
  * @brief Repaint the active theme after a settings change
  *
+ * Keeps whatever theme auto-switch is currently displaying rather than yanking
+ * the screen back to display.theme whenever an unrelated setting changes.
+ *
  * @return void
  */
 void ScreenManager::settingsChanged() {
@@ -181,14 +186,7 @@ void ScreenManager::settingsChanged() {
         return;
     }
 
-    const uint8_t configured = configManager.settings.display.theme;
-
-    if (configured != activeIndex) {
-        ScreenManager::showTheme(configured);
-        return;
-    }
-
-    // Same theme, but colours or units may have changed: force a full repaint.
+    // Colours, units, rotation or album contents may have changed: force a clean repaint.
     SCREENS[activeIndex]->leave();
     SCREENS[activeIndex]->enter();
     SCREENS[activeIndex]->tick();

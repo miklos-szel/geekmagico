@@ -118,6 +118,7 @@ class WeatherClient {
 
     static auto refreshNow() -> bool;
     static auto refreshForecast() -> bool;
+    static void invalidateForecast();
 
     static auto current() -> const WeatherNow&;
     static auto forecast() -> const WeatherForecast&;

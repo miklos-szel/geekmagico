@@ -33,8 +33,17 @@ static constexpr uint32_t GIF_MAX_MS_PER_FILE = 20000U;
 static constexpr uint32_t GIF_HEAP_SLACK = 8192U;
 static constexpr uint8_t GIF_TARGET_FPS = 30U;
 static constexpr uint32_t GIF_FRAME_MS = 1000U / GIF_TARGET_FPS;
+static constexpr int GIF_YIELD_LINE_MASK = 0x0F;
 
 Gif* Gif::s_instance = nullptr;
+
+/**
+ * @brief Whether the heap can hold the AnimatedGIF decoder plus system slack
+ */
+auto Gif::hasEnoughHeap() -> bool {
+    return EspClass::getFreeHeap() >= (sizeof(AnimatedGIF) + GIF_HEAP_SLACK) &&
+           EspClass::getMaxFreeBlockSize() >= sizeof(AnimatedGIF);
+}
 
 /**
  * @brief Construct a new Gif:: Gif object
@@ -68,8 +77,8 @@ auto Gif::begin() -> bool {
         // ("OOM") rather than returning nullptr, which panics into a reboot and
         // -- three of those inside BOOT_STABLE_MS -- lands the user in rescue
         // mode. std::nothrow is what makes the null check below reachable.
-        if (EspClass::getFreeHeap() < (sizeof(AnimatedGIF) + GIF_HEAP_SLACK)) {
-            Logger::warn("Not enough heap for the GIF decoder", "Gif");
+        if (!Gif::hasEnoughHeap()) {
+            Logger::warn("Not enough contiguous heap for the GIF decoder", "Gif");
             return false;
         }
 
@@ -234,14 +243,13 @@ auto Gif::gifDraw(GIFDRAW* pDraw) -> void  // NOLINT(readability-function-cognit
         if (!s_instance->m_centered) {
             const auto screenW = static_cast<int>(gfx->width());
             const auto screenH = static_cast<int>(gfx->height());
-            const auto gifW = static_cast<int>(pDraw->iWidth);
-            const auto gifH = static_cast<int>(pDraw->iHeight);
+            const int canvasW = (s_instance->m_gif != nullptr) ? s_instance->m_gif->getCanvasWidth() : 0;
+            const int canvasH = (s_instance->m_gif != nullptr) ? s_instance->m_gif->getCanvasHeight() : 0;
+            const auto gifW = (canvasW > 0) ? canvasW : static_cast<int>(pDraw->iWidth);
+            const auto gifH = (canvasH > 0) ? canvasH : static_cast<int>(pDraw->iHeight);
 
-            const auto centerX = static_cast<int>((screenW - gifW) / 2);
-            const auto centerY = static_cast<int>((screenH - gifH) / 2);
-
-            s_instance->m_offsetX = static_cast<int16_t>(centerX - static_cast<int>(pDraw->iX));
-            s_instance->m_offsetY = static_cast<int16_t>(centerY - static_cast<int>(pDraw->iY));
+            s_instance->m_offsetX = static_cast<int16_t>((screenW - gifW) / 2);
+            s_instance->m_offsetY = static_cast<int16_t>((screenH - gifH) / 2);
 
             s_instance->m_centered = true;
         }
@@ -295,9 +303,12 @@ auto Gif::gifDraw(GIFDRAW* pDraw) -> void  // NOLINT(readability-function-cognit
         return;
     }
 
-    std::array<uint16_t, LINEBUF_MAX> localLineBuf{};
-    std::array<uint16_t, LINEBUF_MAX>* pLineBuf = (s_instance != nullptr) ? &s_instance->m_lineBuf : &localLineBuf;
-    auto& lineBuf = *pLineBuf;
+    if (s_instance == nullptr) {
+        closeFrameIfDone();
+        return;
+    }
+
+    auto& lineBuf = s_instance->m_lineBuf;
     const auto maxW = static_cast<int>(lineBuf.size());
     const auto drawW = (width > maxW) ? maxW : width;
 
@@ -407,8 +418,6 @@ auto Gif::gifDraw(GIFDRAW* pDraw) -> void  // NOLINT(readability-function-cognit
                     tft->writeAddrWindow(static_cast<int16_t>(uStart), static_cast<int16_t>(yPos),
                                          static_cast<uint16_t>(uLen), 1);
                     tft->writePixels(reinterpret_cast<uint16_t*>(lineBuf.data()), static_cast<uint32_t>(uLen));
-
-                    yield();
                 } else {
                     if (needClearLine) {
                         for (int i = 0; i < uLen; i++) {
@@ -434,9 +443,6 @@ auto Gif::gifDraw(GIFDRAW* pDraw) -> void  // NOLINT(readability-function-cognit
                         tft->writeAddrWindow(static_cast<int16_t>(uStart), static_cast<int16_t>(yPos),
                                              static_cast<uint16_t>(uLen), 1);
                         tft->writePixels(reinterpret_cast<uint16_t*>(lineBuf.data()), static_cast<uint32_t>(uLen));
-
-                        yield();
-                        yield();
                     } else {
                         const auto transparentIndex = static_cast<uint8_t>(pDraw->ucTransparent);
                         const auto* const sPtr = src + visStart;
@@ -465,13 +471,15 @@ auto Gif::gifDraw(GIFDRAW* pDraw) -> void  // NOLINT(readability-function-cognit
                                                  static_cast<uint16_t>(runLen), 1);
                             tft->writePixels(reinterpret_cast<uint16_t*>(lineBuf.data()),
                                              static_cast<uint32_t>(runLen));
-
-                            yield();
                         }
                     }
                 }
             }
         }
+    }
+
+    if ((pDraw->y & GIF_YIELD_LINE_MASK) == 0) {
+        yield();
     }
 
     closeFrameIfDone();
@@ -494,10 +502,12 @@ auto Gif::playOne(const String& path) -> bool {
     m_offsetX = 0;
     m_offsetY = 0;
     m_centered = false;
+    m_havePrev = false;
 
     m_gif->begin(GIF_PALETTE_RGB565_LE);
 
     if (m_gif->open(path.c_str(), gifOpenFile, gifCloseFile, gifReadFile, gifSeekFile, gifDraw) <= 0) {
+        stop();
         return false;
     }
 
@@ -547,18 +557,26 @@ auto Gif::update() -> void {
 
     int delayMsFromGif = 0;
     const int result = m_gif->playFrame(false, &delayMsFromGif, nullptr);
+    if (m_inFrameWrite) {
+        auto* gfx = DisplayManager::getGfx();
+        if (gfx != nullptr) {
+            reinterpret_cast<Arduino_TFT*>(gfx)->endWrite();
+        }
+        m_inFrameWrite = false;
+    }
     m_frameCount++;
     m_lastFrameMs = now;
 
     // Let background tasks run
+    EspClass::wdtFeed();
     yield();
 
     if (result <= 0) {
         if (m_loopEnabled && !m_stopRequested && !m_currentPath.isEmpty()) {
             m_gif->close();
+            m_havePrev = false;
             if (m_gif->open(m_currentPath.c_str(), gifOpenFile, gifCloseFile, gifReadFile, gifSeekFile, gifDraw) <= 0) {
-                m_playing = false;
-                m_playRequested = false;
+                stop();
 
                 return;
             }
@@ -572,9 +590,8 @@ auto Gif::update() -> void {
             return;
         }
 
-        m_gif->close();
-        m_playing = false;
-        m_playRequested = false;
+        // Release the 24KB AnimatedGIF decoder once playback finishes naturally.
+        stop();
 
         return;
     }
@@ -586,75 +603,11 @@ auto Gif::update() -> void {
 
     m_targetMs = targetMs;
 
-    if ((millis() - m_startMs) > GIF_MAX_MS_PER_FILE) {
-        m_gif->close();
-        m_playing = false;
-        m_playRequested = false;
+    if (!m_loopEnabled && (millis() - m_startMs) > GIF_MAX_MS_PER_FILE) {
+        stop();
 
         return;
     }
-}
-
-/**
- * @brief Play all GIF files from the /gifs directory in LittleFS
- *
- * @return true if playback was successful false otherwise
- */
-auto Gif::playAllFromLittleFS() -> bool {
-    if (m_playing) {
-        return false;
-    }
-
-    m_playing = true;
-    m_stopRequested = false;
-
-    if (m_gif == nullptr) {
-        begin();
-    }
-
-    if (!LittleFS.begin()) {
-        return false;
-    }
-
-    m_gif->begin(LITTLE_ENDIAN_PIXELS);
-
-    Dir dir = LittleFS.openDir("/gifs");
-
-    while (dir.next()) {
-        String name = dir.fileName();
-        String lname = name;
-        lname.toLowerCase();
-
-        if (!lname.endsWith(".gif")) {
-            continue;
-        }
-
-        if (m_stopRequested) {
-            break;
-        }
-
-        playOne(String("/gifs/") + name);
-
-        while (m_playing && !m_stopRequested) {
-            update();
-            yield();
-        }
-
-        if (m_stopRequested) {
-            break;
-        }
-
-        if (!m_loopEnabled) {
-            break;
-        }
-    }
-
-    LittleFS.end();
-    m_playing = false;
-    m_stopRequested = false;
-    m_loopEnabled = false;
-
-    return true;
 }
 
 /**
@@ -663,6 +616,14 @@ auto Gif::playAllFromLittleFS() -> bool {
 auto Gif::stop() -> void {
     // Clear any pending stop request flag
     m_stopRequested = false;
+
+    if (m_inFrameWrite) {
+        auto* gfx = DisplayManager::getGfx();
+        if (gfx != nullptr) {
+            reinterpret_cast<Arduino_TFT*>(gfx)->endWrite();
+        }
+        m_inFrameWrite = false;
+    }
 
     // If the GIF object exists, close and free it
     if (m_gif != nullptr) {
@@ -681,6 +642,7 @@ auto Gif::stop() -> void {
     }
 
     // Reset playback flags
+    m_havePrev = false;
     m_playing = false;
     m_playRequested = false;
     m_loopEnabled = false;

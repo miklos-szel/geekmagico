@@ -214,7 +214,12 @@ auto FileStore::exists(const char* dir, const String& name) -> bool {
         return false;
     }
 
-    return LittleFS.exists(String(dir) + "/" + FileStore::sanitizeName(name));
+    const String clean = FileStore::sanitizeName(name);
+    if (clean.isEmpty()) {
+        return false;
+    }
+
+    return LittleFS.exists(String(dir) + "/" + clean);
 }
 
 /**
@@ -230,7 +235,12 @@ auto FileStore::remove(const char* dir, const String& name) -> bool {
         return false;
     }
 
-    const String path = String(dir) + "/" + FileStore::sanitizeName(name);
+    const String clean = FileStore::sanitizeName(name);
+    if (clean.isEmpty()) {
+        return false;
+    }
+
+    const String path = String(dir) + "/" + clean;
     if (!LittleFS.exists(path)) {
         return false;
     }
@@ -273,6 +283,23 @@ void FileStore::listInto(const char* dir, JsonArray files) {
 }
 
 /**
+ * @brief Query total, used and free bytes with a single LittleFS scan
+ */
+void FileStore::space(size_t& total, size_t& used, size_t& free) {
+    FSInfo info{};
+    if (!LittleFS.info(info)) {
+        total = 0;
+        used = 0;
+        free = 0;
+        return;
+    }
+
+    total = info.totalBytes;
+    used = info.usedBytes;
+    free = (total > used) ? (total - used) : 0;
+}
+
+/**
  * @brief Total filesystem size
  *
  * @return Size in bytes
@@ -300,8 +327,10 @@ auto FileStore::usedBytes() -> size_t {
  * @return Size in bytes
  */
 auto FileStore::freeBytes() -> size_t {
-    const size_t total = FileStore::totalBytes();
-    const size_t used = FileStore::usedBytes();
+    size_t total = 0;
+    size_t used = 0;
+    size_t free = 0;
+    FileStore::space(total, used, free);
 
-    return (total > used) ? (total - used) : 0;
+    return free;
 }

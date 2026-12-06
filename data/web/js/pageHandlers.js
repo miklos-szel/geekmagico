@@ -9,10 +9,12 @@ async function postConfig(url, payload) {
     const data = await res.json().catch(() => ({}));
     return {
       ok: res.ok && data.status !== "error",
-      message: data.message || (res.ok ? "Saved" : "Failed"),
+      status: data.status || (res.ok ? "ok" : "error"),
+      data,
+      message: data.message || (res.ok ? "Saved" : "Request failed (HTTP " + res.status + ")"),
     };
   } catch (e) {
-    return { ok: false, message: "Request failed: " + e };
+    return { ok: false, status: "network", data: {}, message: "Request failed: " + e };
   }
 }
 
@@ -30,10 +32,17 @@ function networkPage() {
     showPassword: false,
     networks: [],
     scanning: false,
+    connecting: false,
     cityStatus: "",
+    cityOk: true,
     wifiStatus: "",
+    wifiOk: true,
     connected: false,
+    apMode: false,
+    connectedSsid: "",
     ip: "",
+    rssi: 0,
+    signalLevel,
 
     async init() {
       try {
@@ -49,7 +58,10 @@ function networkPage() {
       try {
         const s = await getConfig("/api/v1/wifi/status");
         this.connected = !!s.connected;
+        this.apMode = !!s.ap_mode;
         this.ip = s.ip || "";
+        this.rssi = s.rssi || 0;
+        this.connectedSsid = s.ssid || "";
         if (s.ssid) this.ssid = this.ssid || s.ssid;
       } catch (e) {
         /* ignore */
@@ -57,18 +69,15 @@ function networkPage() {
     },
 
     async saveCity() {
-      const r = await postConfig("/api/v1/weather/config", { city: this.city });
+      const r = await postConfig("/api/v1/weather/config", { city: this.city.trim() });
+      this.cityOk = r.ok;
       this.cityStatus = r.message;
     },
 
-    /**
-     * The device scans asynchronously, so poll until it reports "done".
-     * A blocking scan would drop our connection when we are talking to the
-     * device over its own access point.
-     */
     async scan() {
       this.scanning = true;
       this.networks = [];
+      this.wifiOk = true;
       this.wifiStatus = "Scanning…";
 
       const deadline = Date.now() + 20000;
@@ -78,7 +87,6 @@ function networkPage() {
           const res = await apiFetch("/api/v1/wifi/scan");
           const data = await res.json();
 
-          // Tolerate the older bare-array response too.
           if (Array.isArray(data)) {
             this.networks = data;
             break;
@@ -90,6 +98,7 @@ function networkPage() {
           }
 
           if (data.status === "error") {
+            this.wifiOk = false;
             this.wifiStatus = "Scan unavailable";
             this.scanning = false;
             return;
@@ -98,12 +107,6 @@ function networkPage() {
           await new Promise((r) => setTimeout(r, 800));
         }
 
-        // A real scan commonly reports the same SSID more than once (mesh
-        // and dual-band routers broadcast one name from several radios/
-        // channels), and Alpine's x-for keys on SSID — duplicates collide and
-        // silently render nothing at all, not just extra rows. Keep the
-        // strongest signal per name and drop anything with no name at all
-        // (an empty SSID is unusable to "Use" anyway).
         const bestByName = new Map();
         for (const net of this.networks) {
           if (!net.ssid) continue;
@@ -116,10 +119,12 @@ function networkPage() {
           (a, b) => (b.rssi || 0) - (a.rssi || 0),
         );
 
+        this.wifiOk = this.networks.length > 0;
         this.wifiStatus = this.networks.length
           ? `Found ${this.networks.length} network(s)`
           : "No networks found — try again";
       } catch (e) {
+        this.wifiOk = false;
         this.wifiStatus = "Scan failed: " + e;
       }
 
@@ -128,16 +133,44 @@ function networkPage() {
 
     use(net) {
       this.ssid = net.ssid;
+      setTimeout(() => {
+        const pw = document.getElementById("wifipass");
+        if (pw) pw.focus();
+      }, 30);
     },
 
     async connect() {
+      if (!this.ssid.trim()) {
+        this.wifiOk = false;
+        this.wifiStatus = "Please enter or select a WiFi network";
+        return;
+      }
+
+      this.connecting = true;
+      this.wifiOk = true;
       this.wifiStatus = "Connecting…";
+
+      const wasAp = this.apMode;
       const r = await postConfig("/api/v1/wifi/connect", {
-        ssid: this.ssid,
+        ssid: this.ssid.trim(),
         password: this.password,
       });
+
+      this.connecting = false;
+
+      if (r.status === "connecting" || (wasAp && r.status === "network")) {
+        this.wifiOk = true;
+        this.wifiStatus =
+          "Switching from Setup AP to WiFi — check the device screen for its new IP address.";
+        return;
+      }
+
+      this.wifiOk = r.ok;
       this.wifiStatus = r.message;
-      await this.refreshStatus();
+      if (r.ok) {
+        this.password = "";
+        await this.refreshStatus();
+      }
     },
   };
 }
@@ -147,7 +180,7 @@ function weatherPage() {
     cfg: {
       city: "",
       interval_min: 20,
-      wind: "ms",
+      wind: "kmh",
       temp: "c",
       pressure: "hpa",
     },
@@ -156,11 +189,23 @@ function weatherPage() {
     apiKeySet: false,
     forecastKeySet: false,
     current: null,
+    refreshing: false,
+    refreshStatus: "",
+    refreshOk: true,
     cityStatus: "",
+    cityOk: true,
     unitStatus: "",
+    unitOk: true,
     intervalStatus: "",
+    intervalOk: true,
     keyStatus: "",
+    keyOk: true,
     forecastKeyStatus: "",
+    forecastKeyOk: true,
+
+    get numericCityKeyless() {
+      return !this.apiKeySet && /^\d+$/.test((this.cfg.city || "").trim());
+    },
 
     async init() {
       try {
@@ -168,7 +213,7 @@ function weatherPage() {
         this.cfg = {
           city: cfg.city || "",
           interval_min: cfg.interval_min || 20,
-          wind: cfg.wind || "ms",
+          wind: cfg.wind || "kmh",
           temp: cfg.temp || "c",
           pressure: cfg.pressure || "hpa",
         };
@@ -188,10 +233,22 @@ function weatherPage() {
       }
     },
 
+    async forceRefresh() {
+      this.refreshing = true;
+      this.refreshStatus = "Fetching weather…";
+      this.refreshOk = true;
+      const r = await postConfig("/api/v1/weather/refresh", {});
+      this.refreshOk = r.ok;
+      this.refreshStatus = r.ok ? "Weather updated" : r.message;
+      await this.refreshCurrent();
+      this.refreshing = false;
+    },
+
     async saveCity() {
       const r = await postConfig("/api/v1/weather/config", {
-        city: this.cfg.city,
+        city: this.cfg.city.trim(),
       });
+      this.cityOk = r.ok;
       this.cityStatus = r.message;
       await this.refreshCurrent();
     },
@@ -202,6 +259,7 @@ function weatherPage() {
         temp: this.cfg.temp,
         pressure: this.cfg.pressure,
       });
+      this.unitOk = r.ok;
       this.unitStatus = r.message;
       await this.refreshCurrent();
     },
@@ -210,26 +268,68 @@ function weatherPage() {
       const r = await postConfig("/api/v1/weather/config", {
         interval_min: Number(this.cfg.interval_min),
       });
+      this.intervalOk = r.ok;
       this.intervalStatus = r.message;
     },
 
     async saveKey() {
+      if (!this.apiKey.trim()) {
+        this.keyOk = false;
+        this.keyStatus = "Enter a key first, or click Clear key to remove the saved one";
+        return;
+      }
       const r = await postConfig("/api/v1/weather/config", {
-        api_key: this.apiKey,
+        api_key: this.apiKey.trim(),
       });
+      this.keyOk = r.ok;
       this.keyStatus = r.message;
-      this.apiKeySet = this.apiKey.length > 0;
-      this.apiKey = "";
-      await this.refreshCurrent();
+      if (r.ok) {
+        this.apiKeySet = true;
+        this.apiKey = "";
+        await this.refreshCurrent();
+      }
+    },
+
+    async clearKey() {
+      if (!confirm("Remove the saved OpenWeatherMap API key and switch back to keyless mode?")) {
+        return;
+      }
+      const r = await postConfig("/api/v1/weather/config", { api_key: "" });
+      this.keyOk = r.ok;
+      this.keyStatus = r.ok ? "API key removed" : r.message;
+      if (r.ok) {
+        this.apiKeySet = false;
+        this.apiKey = "";
+        await this.refreshCurrent();
+      }
     },
 
     async saveForecastKey() {
+      if (!this.forecastKey.trim()) {
+        this.forecastKeyOk = false;
+        this.forecastKeyStatus = "Enter a forecast key first, or click Clear key";
+        return;
+      }
       const r = await postConfig("/api/v1/weather/config", {
-        forecast_key: this.forecastKey,
+        forecast_key: this.forecastKey.trim(),
       });
+      this.forecastKeyOk = r.ok;
       this.forecastKeyStatus = r.message;
-      this.forecastKeySet = this.forecastKey.length > 0;
-      this.forecastKey = "";
+      if (r.ok) {
+        this.forecastKeySet = true;
+        this.forecastKey = "";
+      }
+    },
+
+    async clearForecastKey() {
+      if (!confirm("Remove the saved forecast API key?")) return;
+      const r = await postConfig("/api/v1/weather/config", { forecast_key: "" });
+      this.forecastKeyOk = r.ok;
+      this.forecastKeyStatus = r.ok ? "Forecast key removed" : r.message;
+      if (r.ok) {
+        this.forecastKeySet = false;
+        this.forecastKey = "";
+      }
     },
   };
 }
@@ -251,18 +351,21 @@ function timePage() {
     offsetSource: "manual",
     effectiveOffset: 0,
     tzLookupStatus: "",
+    ntpInfo: { lastOk: false, lastStatus: "Checking…", lastSyncTime: 0 },
+    syncingNtp: false,
+    nowTick: new Date(),
     tzStatus: "",
-    colorStatus: "",
-    formatStatus: "",
-    dateStatus: "",
-    blinkStatus: "",
-    fontStatus: "",
+    tzOk: true,
+    styleStatus: "",
+    styleOk: true,
     ntpStatus: "",
+    ntpOk: true,
 
-    // Offsets are static markup in time.html: a <template x-for> inside a
-    // <select> is invalid HTML and gets hoisted out by the parser.
     init() {
-      return this.load();
+      setInterval(() => {
+        this.nowTick = new Date();
+      }, 1000);
+      return Promise.all([this.load(), this.loadNtpStatus()]);
     },
 
     async load() {
@@ -277,14 +380,49 @@ function timePage() {
       }
     },
 
-    // The offset select speaks minutes; ±HH:MM keeps the 45-minute zones
-    // honest, where dividing by 60 renders UTC+05:45 as "+5.8 h".
+    async loadNtpStatus() {
+      try {
+        this.ntpInfo = await getConfig("/api/v1/ntp/status");
+      } catch (e) {
+        /* ignore */
+      }
+    },
+
+    async syncNtpNow() {
+      this.syncingNtp = true;
+      this.ntpOk = true;
+      this.ntpStatus = "Syncing with NTP server…";
+      const r = await postConfig("/api/v1/ntp/sync", {});
+      this.ntpOk = r.ok;
+      this.ntpStatus = r.data.lastStatus || (r.ok ? "Synced" : r.message);
+      await this.loadNtpStatus();
+      this.syncingNtp = false;
+    },
+
+    get previewParts() {
+      const d = this.nowTick;
+      const rawH = d.getHours();
+      const h = this.cfg.format12h ? (rawH % 12 || 12) : rawH;
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      const hh = String(h).padStart(2, "0");
+      const colon = !this.cfg.colon_blink || d.getSeconds() % 2 === 0 ? ":" : " ";
+      const ampm = this.cfg.format12h ? (rawH >= 12 ? "PM" : "AM") : "";
+      const dd = String(d.getDate()).padStart(2, "0");
+      const mo = String(d.getMonth() + 1).padStart(2, "0");
+      const yyyy = String(d.getFullYear());
+      let date = `${yyyy}-${mo}-${dd}`;
+      if (this.cfg.date_format === "DD/MM/YYYY") date = `${dd}/${mo}/${yyyy}`;
+      else if (this.cfg.date_format === "MM/DD/YYYY") date = `${mo}/${dd}/${yyyy}`;
+      return { hh, mm, ss, colon, ampm, date };
+    },
+
     offsetLabel() {
       const total = Number(this.effectiveOffset) || 0;
       const abs = Math.abs(total);
       const hours = String(Math.floor(abs / 60)).padStart(2, "0");
       const minutes = String(abs % 60).padStart(2, "0");
-      return (total < 0 ? "-" : "+") + hours + ":" + minutes;
+      return "UTC" + (total < 0 ? "-" : "+") + hours + ":" + minutes;
     },
 
     sourceNote() {
@@ -292,56 +430,48 @@ function timePage() {
         case "weather":
           return "from your city, via OpenWeatherMap";
         case "ip":
-          return "from a lookup of this device's public IP";
+          return "from IP geolocation";
         case "cached":
-          return "the last offset resolved automatically";
+          return "cached from the last automatic lookup";
         default:
           return this.cfg.tz_mode === "auto"
-            ? "the manual offset, until an automatic lookup succeeds"
-            : "the manual offset";
+            ? "manual fallback until automatic lookup succeeds"
+            : "manual setting";
       }
     },
 
-    save(fields, key) {
-      return postConfig("/api/v1/time/config", fields).then((r) => {
-        this[key] = r.message;
-        return this.load();
+    async saveTz() {
+      const r = await postConfig("/api/v1/time/config", {
+        tz_mode: this.cfg.tz_mode,
+        utc_offset_min: Number(this.cfg.utc_offset_min),
       });
+      this.tzOk = r.ok;
+      this.tzStatus = r.message;
+      await this.load();
     },
 
-    saveTz() {
-      return this.save(
-        {
-          tz_mode: this.cfg.tz_mode,
-          utc_offset_min: Number(this.cfg.utc_offset_min),
-        },
-        "tzStatus",
-      );
+    async saveStyle() {
+      const r = await postConfig("/api/v1/time/config", {
+        hour_color: this.cfg.hour_color,
+        minute_color: this.cfg.minute_color,
+        second_color: this.cfg.second_color,
+        format12h: !!this.cfg.format12h,
+        date_format: this.cfg.date_format,
+        colon_blink: !!this.cfg.colon_blink,
+        font: Number(this.cfg.font),
+      });
+      this.styleOk = r.ok;
+      this.styleStatus = r.message;
+      await this.load();
     },
-    saveColors() {
-      return this.save(
-        {
-          hour_color: this.cfg.hour_color,
-          minute_color: this.cfg.minute_color,
-          second_color: this.cfg.second_color,
-        },
-        "colorStatus",
-      );
-    },
-    saveFormat() {
-      return this.save({ format12h: !!this.cfg.format12h }, "formatStatus");
-    },
-    saveDate() {
-      return this.save({ date_format: this.cfg.date_format }, "dateStatus");
-    },
-    saveBlink() {
-      return this.save({ colon_blink: !!this.cfg.colon_blink }, "blinkStatus");
-    },
-    saveFont() {
-      return this.save({ font: Number(this.cfg.font) }, "fontStatus");
-    },
-    saveNtp() {
-      return this.save({ ntp_server: this.cfg.ntp_server }, "ntpStatus");
+
+    async saveNtp() {
+      const r = await postConfig("/api/v1/time/config", {
+        ntp_server: this.cfg.ntp_server.trim(),
+      });
+      this.ntpOk = r.ok;
+      this.ntpStatus = r.message;
+      await this.load();
     },
   };
 }
@@ -350,6 +480,7 @@ function picturesPage() {
   return {
     cfg: { auto_display: true, shuffle: true, interval_s: 30 },
     status: "",
+    statusOk: true,
 
     async init() {
       try {
@@ -368,6 +499,7 @@ function picturesPage() {
         shuffle: !!this.cfg.shuffle,
         interval_s: Number(this.cfg.interval_s),
       });
+      this.statusOk = r.ok;
       this.status = r.message;
     },
   };
@@ -386,6 +518,7 @@ function settingsPage() {
       night_end: "07:00",
       night_brightness: 15,
       rotation: 0,
+      night_active: false,
     },
     themes: [],
     rotate: [],
@@ -400,17 +533,36 @@ function settingsPage() {
       lifetime_remaining_s: 0,
     },
     themeStatus: "",
+    themeOk: true,
     switchStatus: "",
+    switchOk: true,
     brightnessStatus: "",
+    brightnessOk: true,
     nightStatus: "",
+    nightOk: true,
     rotationStatus: "",
+    rotationOk: true,
     webStatus: "",
+    webOk: true,
     resetStatus: "",
+    resetOk: true,
+    humanFileSize,
+    formatUptime,
+    signalLevel,
+
+    get storagePct() {
+      const total = Number(this.info.fs_total) || 0;
+      const used = Number(this.info.fs_used) || 0;
+      return total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+    },
 
     async init() {
-      await this.load();
-      await this.loadWeb();
-      await this.loadInfo();
+      await Promise.all([this.load(), this.loadWeb(), this.loadInfo()]);
+      setInterval(() => {
+        if (this.web.lifetime_remaining_s > 0) {
+          this.web.lifetime_remaining_s--;
+        }
+      }, 1000);
     },
 
     async load() {
@@ -444,9 +596,16 @@ function settingsPage() {
     },
 
     async pickTheme(index) {
-      this.cfg.theme = index;
       const r = await postConfig("/api/v1/display/config", { theme: index });
+      this.themeOk = r.ok;
       this.themeStatus = r.message;
+      if (r.ok) {
+        this.cfg.theme = index;
+        if (this.themes[index]) {
+          this.info.theme = index;
+          this.info.theme_name = this.themes[index];
+        }
+      }
     },
 
     async saveSwitch() {
@@ -456,6 +615,7 @@ function settingsPage() {
         auto_switch_interval_s: Number(this.cfg.auto_switch_interval_s),
         auto_switch_mask: mask,
       });
+      this.switchOk = r.ok;
       this.switchStatus = r.message;
     },
 
@@ -463,6 +623,7 @@ function settingsPage() {
       const r = await postConfig("/api/v1/display/config", {
         brightness: Number(this.cfg.brightness),
       });
+      this.brightnessOk = r.ok;
       this.brightnessStatus = r.message;
     },
 
@@ -473,13 +634,16 @@ function settingsPage() {
         night_end: this.cfg.night_end,
         night_brightness: Number(this.cfg.night_brightness),
       });
+      this.nightOk = r.ok;
       this.nightStatus = r.message;
+      if (r.ok) await this.load();
     },
 
     async saveRotation() {
       const r = await postConfig("/api/v1/display/config", {
         rotation: Number(this.cfg.rotation),
       });
+      this.rotationOk = r.ok;
       this.rotationStatus = r.message;
     },
 
@@ -492,6 +656,7 @@ function settingsPage() {
       if (this.web.password) payload.password = this.web.password;
 
       const r = await postConfig("/api/v1/web/config", payload);
+      this.webOk = r.ok;
       this.webStatus = r.message;
       this.web.password = "";
       await this.loadWeb();
@@ -505,14 +670,15 @@ function settingsPage() {
       )
         return;
       const r = await postConfig("/api/v1/system/factory-reset", {});
+      this.resetOk = r.ok;
       this.resetStatus = r.message;
     },
 
     async reboot() {
       if (!confirm("Reboot the device?")) return;
-      await postConfig("/api/v1/reboot", {});
-      this.resetStatus = "Rebooting…";
+      const r = await postConfig("/api/v1/reboot", {});
+      this.resetOk = r.ok;
+      this.resetStatus = r.ok ? "Rebooting…" : r.message;
     },
-
   };
 }

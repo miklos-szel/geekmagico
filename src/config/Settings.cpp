@@ -174,6 +174,12 @@ auto hexToRgb565(const char* hex, uint16_t fallback) -> uint16_t {
         return fallback;
     }
 
+    for (uint8_t i = 0; i < HEX_STRING_LEN; ++i) {
+        if (isxdigit(static_cast<unsigned char>(digits[i])) == 0) {
+            return fallback;
+        }
+    }
+
     char* end = nullptr;
     const uint32_t rgb = strtoul(digits, &end, HEX_BASE);
     if (end == nullptr || *end != '\0' || rgb > RGB888_MAX) {
@@ -231,6 +237,13 @@ auto hhmmToMinutes(const char* hhmm, uint16_t fallback) -> uint16_t {
     }
     ++cursor;
     if (!parseDecimalRun(&cursor, &minutes)) {
+        return fallback;
+    }
+
+    while (*cursor == ' ' || *cursor == '\t') {
+        ++cursor;
+    }
+    if (*cursor != '\0') {
         return fallback;
     }
 

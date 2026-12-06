@@ -23,12 +23,14 @@
 #include <Arduino.h>
 #include <Logger.h>
 #include <ArduinoJson.h>
+#include <LittleFS.h>
 #include <Updater.h>
+#include <flash_hal.h>
 
 #include "web/Webserver.h"
 #include "web/Api.h"
 #include "display/DisplayManager.h"
-
+#include "screens/ScreenManager.h"
 #include "config/ConfigManager.h"
 #include "wireless/WiFiManager.h"
 #include "ntp/NTPClient.h"
@@ -37,27 +39,179 @@ extern ConfigManager configManager;
 extern WiFiManager* wifiManager;
 extern NTPClient* ntpClient;
 
-static bool otaError = false;
-static size_t otaSize = 0;
-static String otaStatus;
-static volatile bool otaInProgress = false;
-static volatile bool otaCancelRequested = false;
-static size_t otaTotal = 0;
+namespace {
 
-static constexpr int OTA_TEXT_X_OFFSET = 50;
-static constexpr int OTA_TEXT_Y_OFFSET = 80;
-static constexpr int OTA_LOADING_Y_OFFSET = 110;
+bool otaError = false;
+bool otaCompleted = false;
+bool otaAuthFailed = false;
+int otaMode = U_FLASH;
+size_t otaSize = 0;
+String otaStatus;
+volatile bool otaInProgress = false;
+volatile bool otaCancelRequested = false;
+size_t otaTotal = 0;
+int lastOtaPercent = -1;
 
-static void otaHandleStart(HTTPUpload& upload, int mode);
-static void otaHandleWrite(HTTPUpload& upload);
-static void otaHandleEnd(HTTPUpload& upload, int mode);
-static void otaHandleAborted(HTTPUpload& upload);
-void handleDeleteGif(Webserver* webserver);
+constexpr int OTA_TEXT_X_OFFSET = 50;
+constexpr int OTA_TEXT_Y_OFFSET = 80;
+constexpr int OTA_LOADING_Y_OFFSET = 110;
+constexpr int WIFI_CONNECT_TIMEOUT_MS = 15000;
+constexpr int AP_FLUSH_DELAY_MS = 250;
+constexpr int REBOOT_DELAY_MS = 1000;
+constexpr int OTA_REBOOT_DELAY_MS = 2000;
+constexpr int ROTATION_MIN = 0;
+constexpr int ROTATION_MAX = 7;
+constexpr uint32_t OTA_SECURITY_SPACE = 0x1000;
+constexpr uint32_t OTA_BIN_MASK = 0xFFFFF000;
+constexpr int PERCENT_SCALE = 100;
+constexpr const char* AUTH_REALM = "GeekMagicO";
+constexpr const char* AUTH_FAIL_MESSAGE = "Authentication required";
 
-static constexpr int WIFI_CONNECT_TIMEOUT_MS = 15000;
-static constexpr size_t NTP_CONFIG_DOC_SIZE = 512;
-static constexpr const char* AUTH_REALM = "GeekMagicO";
-static constexpr const char* AUTH_FAIL_MESSAGE = "Authentication required";
+void otaHandleStart(HTTPUpload& upload, int mode) {
+    Logger::info((String("OTA start: ") + upload.filename).c_str(), "API::OTA");
+
+    otaError = false;
+    otaCompleted = false;
+    otaMode = mode;
+    otaSize = 0;
+    otaStatus = "";
+    otaInProgress = true;
+    otaCancelRequested = false;
+    otaTotal = static_cast<size_t>(upload.contentLength);
+    lastOtaPercent = -1;
+
+    ScreenManager::suspend();
+    DisplayManager::clearScreen();
+    DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Uploading...", 2, LCD_WHITE, LCD_BLACK,
+                                    true);
+    DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
+
+    size_t place = 0;
+    if (mode == U_FS) {
+        // Unmount LittleFS before erasing/writing the filesystem partition, and
+        // reserve the true flash partition size rather than fs_info.totalBytes.
+        LittleFS.end();
+        place = static_cast<size_t>(FS_end - FS_start);
+    } else {
+        place = static_cast<size_t>(
+            (ESP.getFreeSketchSpace() - OTA_SECURITY_SPACE) &  // NOLINT(readability-static-accessed-through-instance)
+            OTA_BIN_MASK);
+    }
+
+    if (!Update.begin(place, mode)) {
+        otaError = true;
+        otaStatus = Update.getErrorString();
+        Logger::error((String("Update.begin failed: ") + otaStatus).c_str(), "API::OTA");
+        if (mode == U_FS) {
+            LittleFS.begin();
+        }
+        ScreenManager::resume();
+    }
+}
+
+void otaHandleWrite(HTTPUpload& upload) {
+    if (otaError) {
+        return;
+    }
+
+    if (otaCancelRequested) {
+        Update.end();
+        if (otaMode == U_FS) {
+            LittleFS.begin();
+        }
+        otaError = true;
+        otaStatus = "Update canceled";
+        otaInProgress = false;
+        Logger::warn("OTA canceled by user", "API::OTA");
+
+        DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Canceled", 2, LCD_WHITE, LCD_BLACK,
+                                        true);
+        DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
+        ScreenManager::resume();
+        return;
+    }
+
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+        otaError = true;
+        otaStatus = Update.getErrorString();
+        Logger::error((String("Write failed: ") + otaStatus).c_str(), "API::OTA");
+        Update.end();
+        if (otaMode == U_FS) {
+            LittleFS.begin();
+        }
+        ScreenManager::resume();
+        return;
+    }
+
+    otaSize += upload.currentSize;
+    EspClass::wdtFeed();
+
+    if (otaTotal > 0) {
+        const float progress = static_cast<float>(otaSize) / static_cast<float>(otaTotal);
+        const int percent = static_cast<int>(progress * static_cast<float>(PERCENT_SCALE));
+        if (percent != lastOtaPercent) {
+            lastOtaPercent = percent;
+            DisplayManager::drawLoadingBar(progress, OTA_LOADING_Y_OFFSET);
+        }
+    }
+}
+
+void otaHandleEnd(HTTPUpload& upload, int mode) {
+    if (otaError) {
+        return;
+    }
+
+    if (upload.totalSize == 0) {
+        Update.end();
+        if (mode == U_FS) {
+            LittleFS.begin();
+        }
+        otaError = true;
+        otaStatus = "Empty upload";
+        ScreenManager::resume();
+        return;
+    }
+
+    if (Update.end(true)) {
+        if (mode == U_FS) {
+            Logger::info("OTA FS update complete, mounting file system...", "API::OTA");
+            LittleFS.begin();
+        }
+
+        otaCompleted = true;
+        otaStatus = String("Update OK (") + String(otaSize) + " bytes)";
+        Logger::info(otaStatus.c_str(), "API::OTA");
+
+        DisplayManager::drawLoadingBar(1.0F, OTA_LOADING_Y_OFFSET);
+        DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Success!", 2, LCD_GREEN, LCD_BLACK,
+                                        true);
+    } else {
+        otaError = true;
+        otaStatus = Update.getErrorString();
+        if (mode == U_FS) {
+            LittleFS.begin();
+        }
+        ScreenManager::resume();
+    }
+}
+
+void otaHandleAborted() {
+    Update.end();
+    if (otaMode == U_FS) {
+        LittleFS.begin();
+    }
+    otaError = true;
+    otaCompleted = false;
+    otaStatus = "Update aborted";
+    otaInProgress = false;
+    otaCancelRequested = false;
+
+    DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Aborted", 2, LCD_RED, LCD_BLACK, true);
+    DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
+    ScreenManager::resume();
+}
+
+}  // namespace
 
 /**
  * @brief Register API endpoints for the webserver
@@ -104,7 +258,7 @@ void registerApiEndpoints(Webserver* webserver) {
     webserver->raw().on("/api/v1/display/rotation", HTTP_GET, [webserver]() { handleDisplayRotationGet(webserver); });
 
     // @openapi {post} /display/rotation version=v1 group=Display summary="Set display rotation" requiresAuth=true
-    // requestBody=application/json requestBodySchema=rotation:integer example={"rotation":4}
+    // requestBody=application/json requestBodySchema=rotation:integer example={"rotation":0}
     // responses=200:application/json,400:application/json,401:application/json
     webserver->raw().on("/api/v1/display/rotation", HTTP_POST, [webserver]() { handleDisplayRotationSet(webserver); });
 
@@ -113,13 +267,13 @@ void registerApiEndpoints(Webserver* webserver) {
     webserver->raw().on("/api/v1/reboot", HTTP_POST, [webserver]() { handleReboot(webserver); });
 
     // @openapi {post} /ota/fw version=v1 group=OTA summary="Upload firmware (OTA)" requiresAuth=true
-    // requestBody=multipart/form-data responses=200:application/json,401:application/json
+    // requestBody=multipart/form-data responses=200:application/json,401:application/json,500:application/json
     webserver->raw().on(
         "/api/v1/ota/fw", HTTP_POST, [webserver]() { handleOtaFinished(webserver); },
         [webserver]() { handleOtaUpload(webserver, U_FLASH); });
 
     // @openapi {post} /ota/fs version=v1 group=OTA summary="Upload filesystem (OTA)" requiresAuth=true
-    // requestBody=multipart/form-data responses=200:application/json,401:application/json
+    // requestBody=multipart/form-data responses=200:application/json,401:application/json,500:application/json
     webserver->raw().on(
         "/api/v1/ota/fs", HTTP_POST, [webserver]() { handleOtaFinished(webserver); },
         [webserver]() { handleOtaUpload(webserver, U_FS); });
@@ -131,37 +285,6 @@ void registerApiEndpoints(Webserver* webserver) {
     // @openapi {post} /ota/cancel version=v1 group=OTA summary="Cancel OTA" requiresAuth=true
     // responses=200:application/json,401:application/json
     webserver->raw().on("/api/v1/ota/cancel", HTTP_POST, [webserver]() { handleOtaCancel(webserver); });
-
-    // @openapi {post} /gif version=v1 group=GIF summary="Upload a GIF" requiresAuth=true
-    // requestBody=multipart/form-data responses=200:application/json,401:application/json
-    webserver->raw().on(
-        "/api/v1/gif", HTTP_POST, [webserver]() { handleGifUpload(webserver); },
-        [webserver]() { handleGifUpload(webserver); });
-
-    // @openapi {post} /gif/play version=v1 group=GIF summary="Play a GIF by name" requiresAuth=true
-    // requestBody=application/json requestBodySchema=name:string example={"name":"animation.gif"}
-    // responses=200:application/json,400:application/json,401:application/json,404:application/json
-    webserver->raw().on("/api/v1/gif/play", HTTP_POST, [webserver]() { handlePlayGif(webserver); });
-
-    // @openapi {post} /gif/stop version=v1 group=GIF summary="Stop GIF playback" requiresAuth=true
-    // responses=200:application/json,401:application/json
-    webserver->raw().on("/api/v1/gif/stop", HTTP_POST, [webserver]() { handleStopGif(webserver); });
-
-    // @openapi {delete} /gif version=v1 group=GIF summary="Delete a GIF by name" requiresAuth=true
-    // requestBody=application/json requestBodySchema=name:string example={"name":"animation.gif"}
-    // responses=200:application/json,400:application/json,401:application/json,404:application/json
-    webserver->raw().on("/api/v1/gif", HTTP_DELETE, [webserver]() { handleDeleteGif(webserver); });
-
-    // @openapi {get} /gif version=v1 group=GIF summary="List GIFs" requiresAuth=true
-    // responses=200:application/json,401:application/json
-    webserver->raw().on("/api/v1/gif", HTTP_GET, [webserver]() { handleListGifs(webserver); });
-
-    webserver->raw().onNotFound([webserver]() {
-        if (webserver->raw().method() == HTTP_OPTIONS) {
-            setCorsHeaders(webserver);
-            webserver->raw().send(HTTP_CODE_OK);
-        }
-    });
 }
 
 /**
@@ -180,10 +303,6 @@ void setCorsHeaders(Webserver* webserver) {
 /**
  * @brief Check whether the request is allowed through
  *
- * Auth is opt-in. When it is disabled (the default, matching the stock
- * firmware) every request is allowed. When enabled, HTTP Basic credentials
- * are required; the password lives in SecureStorage, never in config.json.
- *
  * @param webserver Pointer to the Webserver instance
  *
  * @return true if the request may proceed
@@ -197,8 +316,6 @@ auto checkAuth(Webserver* webserver) -> bool {
     String pass = configManager.getWebPassword();
 
     if (pass.length() == 0) {
-        // Auth flagged on but no password set: fail open rather than brick
-        // access to the device, and make the misconfiguration visible.
         Logger::warn("Web auth enabled but no password set, allowing request", "API");
         return true;
     }
@@ -240,11 +357,7 @@ void handleOtaStatus(Webserver* webserver) {
     doc["error"] = otaError;
     doc["message"] = otaStatus;
 
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    sendJson(webserver, HTTP_CODE_OK, doc);
 }
 
 /**
@@ -258,281 +371,21 @@ void handleOtaCancel(Webserver* webserver) {
     otaCancelRequested = true;
     otaStatus = "Cancel requested";
 
-    JsonDocument doc;
-    doc["status"] = "cancelling";
-    doc["message"] = "Cancel request received";
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
-}
-
-/**
- * @brief List GIF files and FS info
- * @param webserver Pointer to the Webserver instance
- *
- * @return void
- */
-void handleListGifs(Webserver* webserver) {
-    if (!requireAuth(webserver)) {
-        return;
-    }
-
-    JsonDocument doc;
-    JsonArray files = doc["files"].to<JsonArray>();
-
-    size_t usedBytes = 0;
-    size_t totalBytes = 0;
-
-    if (LittleFS.begin()) {
-        Dir dir = LittleFS.openDir("/gif");
-
-        while (dir.next()) {
-            String name = dir.fileName();
-            if (name.endsWith(".gif") || name.endsWith(".GIF")) {
-                JsonObject fileObj = files.add<JsonObject>();
-
-                fileObj["name"] = name;            // NOLINT(readability-misplaced-array-index)
-                fileObj["size"] = dir.fileSize();  // NOLINT(readability-misplaced-array-index)
-                usedBytes += dir.fileSize();
-            }
-        }
-
-        FSInfo fs_info;
-
-        if (LittleFS.info(fs_info)) {
-            totalBytes = fs_info.totalBytes;
-            usedBytes = fs_info.usedBytes;
-        }
-    }
-
-    doc["usedBytes"] = usedBytes;
-    doc["totalBytes"] = totalBytes;
-    doc["freeBytes"] = totalBytes > usedBytes ? totalBytes - usedBytes : 0;
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
-}
-
-/**
- * @brief Handle GIF upload start
- * @param currentFilename The current filename being uploaded
- * @param gifFile Reference to the File object for the GIF
- * @param uploadError Reference to the upload error flag
- *
- * @return void
- */
-void handleGifUploadStart(const String& currentFilename, File& gifFile, bool& uploadError) {
-    uploadError = false;
-    Logger::info((String("UPLOAD_FILE_START for: ") + currentFilename).c_str(), "API::GIF");
-
-    if (!LittleFS.exists("/gif")) {
-        Logger::info("/gif directory does not exist, creating...", "API::GIF");
-        if (!LittleFS.mkdir("/gif")) {
-            Logger::error("Failed to create /gif directory!", "API::GIF");
-        }
-    }
-
-    gifFile = LittleFS.open(currentFilename, "w");
-    if (!gifFile) {
-        uploadError = true;
-        Logger::error((String("Impossible to open file: ") + currentFilename).c_str(), "API::GIF");
-        Logger::error("GIF UPLOAD Failed to open file", "API::GIF");
-    } else {
-        Logger::info("File opened successfully for writing.", "API::GIF");
-    }
-}
-
-/**
- * @brief Handle GIF upload write
- * @param upload Reference to the HTTPUpload object
- * @param gifFile Reference to the File object for the GIF
- * @param uploadError Reference to the upload error flag
- *
- * @return void
- */
-void handleGifUploadWrite(HTTPUpload& upload, File& gifFile, bool& uploadError) {
-    if (!uploadError && gifFile) {
-        size_t total = 0;
-
-        while (total < upload.currentSize) {
-            size_t remaining = upload.currentSize - total;
-            int toWrite = static_cast<int>(remaining > static_cast<size_t>(INT_MAX) ? INT_MAX : remaining);
-            size_t written = gifFile.write(upload.buf + total, toWrite);
-
-            if (written == 0) {
-                Logger::error("Write returned 0 bytes!", "API::GIF");
-                uploadError = true;
-                break;
-            }
-
-            total += written;
-        }
-    } else {
-        Logger::error("Cannot write, file not open or previous error", "API::GIF");
-    }
-}
-
-/**
- * @brief Handle GIF upload end
- * @param currentFilename The current filename being uploaded
- * @param gifFile Reference to the File object for the GIF
- *
- * @return void
- */
-void handleGifUploadEnd(const String& currentFilename, File& gifFile) {
-    if (gifFile) {
-        gifFile.close();
-    }
-
-    Logger::info((String("Gif upload end: ") + currentFilename).c_str(), "API::GIF");
-}
-
-/**
- * @brief Handle GIF upload aborted
- * @param currentFilename The current filename being uploaded
- * @param gifFile Reference to the File object for the GIF
- * @param uploadError Reference to the upload error flag
- *
- * @return void
- */
-void handleGifUploadAborted(const String& currentFilename, File& gifFile, bool& uploadError) {
-    Logger::warn("UPLOAD_FILE_ABORTED", "API::GIF");
-
-    if (gifFile) {
-        gifFile.close();
-
-        Logger::warn("File closed after abort", "API::GIF");
-    }
-
-    if (!currentFilename.isEmpty()) {
-        if (LittleFS.remove(currentFilename)) {
-            Logger::warn((String("Removed incomplete file: ") + currentFilename).c_str(), "API::GIF");
-        } else {
-            Logger::error((String("Failed to remove incomplete file: ") + currentFilename).c_str(), "API::GIF");
-        }
-    }
-
-    uploadError = true;
-}
-
-/**
- * @brief Send GIF upload result
- * @param webserver Pointer to the Webserver instance
- * @param currentFilename The current filename being uploaded
- * @param uploadError The upload error flag
- *
- * @return void
- */
-void sendGifUploadResult(Webserver* webserver, const String& currentFilename, bool uploadError) {
-    JsonDocument doc;
-
-    if (uploadError) {
-        doc["status"] = "error";
-        doc["message"] = "Error during GIF upload";
-
-        Logger::error("GIF UPLOAD Error during upload", "API::GIF");
-    } else {
-        doc["status"] = "success";
-        doc["message"] = "GIF uploaded successfully";
-        doc["filename"] = currentFilename;
-
-        Logger::info((String("Gif upload success, filename: ") + currentFilename).c_str(), "API::GIF");
-    }
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
-}
-
-/**
- * @brief Handle GIF upload
- * @param webserver Pointer to the Webserver instance
- *
- * @return void
- */
-void handleGifUpload(Webserver* webserver) {
-    HTTPUpload& upload = webserver->raw().upload();
-    static File gifFile;
-    static bool uploadError = false;
-
-    if (upload.status == UPLOAD_FILE_START && !checkAuth(webserver)) {
-        uploadError = true;
-        JsonDocument doc;
-
-        doc["status"] = "error";
-        doc["message"] = AUTH_FAIL_MESSAGE;
-
-        String json;
-        serializeJson(doc, json);
-        setCorsHeaders(webserver);
-
-        webserver->raw().send(HTTP_CODE_UNAUTHORIZED, "application/json", json);
-
-        return;
-    }
-
-    String filename = upload.filename;
-    filename.replace("\\", "/");
-    filename = filename.substring(filename.lastIndexOf('/') + 1);
-    String currentFilename = "/gif/" + filename;
-
-    switch (upload.status) {
-        case UPLOAD_FILE_START:
-            // Hold off the web lifetime window until the transfer settles.
-            webserver->setBusy(true);
-            handleGifUploadStart(currentFilename, gifFile, uploadError);
-            break;
-        case UPLOAD_FILE_WRITE:
-            handleGifUploadWrite(upload, gifFile, uploadError);
-            break;
-        case UPLOAD_FILE_END:
-            handleGifUploadEnd(currentFilename, gifFile);
-            break;
-        case UPLOAD_FILE_ABORTED:
-            handleGifUploadAborted(currentFilename, gifFile, uploadError);
-            break;
-        default:
-            Logger::warn("Unknown upload status.", "API::GIF");
-            break;
-    }
-
-    if (upload.status == UPLOAD_FILE_END || upload.status == UPLOAD_FILE_ABORTED) {
-        webserver->setBusy(false);
-        sendGifUploadResult(webserver, currentFilename, uploadError);
-    }
+    sendStatus(webserver, HTTP_CODE_OK, "cancelling", "Cancel request received");
 }
 
 /**
  * @brief Reboot endpoint
- * @param webserver Pointer to the Webserver instance
- *
- * @return void
  */
 void handleReboot(Webserver* webserver) {
     if (!requireAuth(webserver)) {
         return;
     }
 
-    JsonDocument doc;
-    int constexpr rebootDelayMs = 1000;
+    sendStatus(webserver, HTTP_CODE_OK, "rebooting", "Rebooting...");
 
-    doc["status"] = "rebooting";
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
-
-    delay(rebootDelayMs);
-    ESP.restart();  // NOLINT(readability-static-accessed-through-instance)
+    delay(REBOOT_DELAY_MS);
+    EspClass::restart();
 }
 
 /**
@@ -543,34 +396,18 @@ void handleNtpSync(Webserver* webserver) {
         return;
     }
 
-    JsonDocument doc;
-
     if (ntpClient == nullptr) {
-        doc["status"] = "error";
-        doc["message"] = "NTP client not initialized";
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", json);
-
+        sendStatus(webserver, HTTP_CODE_INTERNAL_ERROR, "error", "NTP client not initialized");
         return;
     }
 
-    bool syncOk = ntpClient->syncNow();
+    const bool syncOk = ntpClient->syncNow();
+    JsonDocument doc;
     doc["status"] = syncOk ? "ok" : "error";
     doc["lastStatus"] = ntpClient->lastStatus();
-    // Narrowed to 32 bits on purpose: time_t is 64-bit on this core, and 64-bit JSON
-    // integers cost several KB of flash we do not have (ARDUINOJSON_USE_LONG_LONG=0).
-    // Epoch seconds fit in uint32 until 2106.
     doc["lastSyncTime"] = static_cast<uint32_t>(ntpClient->lastSyncTime());
 
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    sendJson(webserver, HTTP_CODE_OK, doc);
 }
 
 /**
@@ -581,32 +418,17 @@ void handleNtpStatus(Webserver* webserver) {
         return;
     }
 
-    JsonDocument doc;
-
     if (ntpClient == nullptr) {
-        doc["status"] = "error";
-        doc["message"] = "NTP client not initialized";
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", json);
+        sendStatus(webserver, HTTP_CODE_INTERNAL_ERROR, "error", "NTP client not initialized");
         return;
     }
 
+    JsonDocument doc;
     doc["lastOk"] = ntpClient->lastSyncOk();
     doc["lastStatus"] = ntpClient->lastStatus();
-    // Narrowed to 32 bits on purpose: time_t is 64-bit on this core, and 64-bit JSON
-    // integers cost several KB of flash we do not have (ARDUINOJSON_USE_LONG_LONG=0).
-    // Epoch seconds fit in uint32 until 2106.
     doc["lastSyncTime"] = static_cast<uint32_t>(ntpClient->lastSyncTime());
 
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    sendJson(webserver, HTTP_CODE_OK, doc);
 }
 
 /**
@@ -619,12 +441,7 @@ void handleNtpConfigGet(Webserver* webserver) {
 
     JsonDocument doc;
     doc["ntp_server"] = configManager.getNtpServer();
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    sendJson(webserver, HTTP_CODE_OK, doc);
 }
 
 /**
@@ -635,72 +452,23 @@ void handleNtpConfigSet(Webserver* webserver) {
         return;
     }
 
-    if (!webserver->raw().hasArg("plain") || webserver->raw().arg("plain").length() == 0) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Missing JSON body";
-
-        String json;
-
-        serializeJson(doc, json);
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_BAD_REQUEST, "application/json", json);
-
-        return;
-    }
-
-    String body = webserver->raw().arg("plain");
     JsonDocument ddoc;
-    DeserializationError err = deserializeJson(ddoc, body);
-
-    if (err) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Invalid JSON";
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_BAD_REQUEST, "application/json", json);
-
+    if (!readJsonBody(webserver, ddoc)) {
         return;
     }
 
     const char* server = ddoc["ntp_server"] | "";
-
     if (strlen(server) == 0) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "ntp_server missing";
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_BAD_REQUEST, "application/json", json);
-
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "ntp_server missing");
         return;
     }
 
     configManager.setNtpServer(server);
-
     if (!configManager.save()) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Failed to save config";
-
-        String json;
-
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", json);
-
+        sendStatus(webserver, HTTP_CODE_INTERNAL_ERROR, "error", "Failed to save config");
         return;
     }
 
-    // optionally trigger a sync
     if (ntpClient != nullptr) {
         ntpClient->syncNow();
     }
@@ -708,11 +476,7 @@ void handleNtpConfigSet(Webserver* webserver) {
     JsonDocument doc;
     doc["status"] = "ok";
     doc["ntp_server"] = server;
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    sendJson(webserver, HTTP_CODE_OK, doc);
 }
 
 /**
@@ -725,12 +489,7 @@ void handleDisplayRotationGet(Webserver* webserver) {
 
     JsonDocument doc;
     doc["rotation"] = configManager.getLCDRotationSafe();
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    sendJson(webserver, HTTP_CODE_OK, doc);
 }
 
 /**
@@ -741,90 +500,37 @@ void handleDisplayRotationSet(Webserver* webserver) {
         return;
     }
 
-    if (!webserver->raw().hasArg("plain") || webserver->raw().arg("plain").length() == 0) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Missing JSON body";
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_BAD_REQUEST, "application/json", json);
-
-        return;
-    }
-
-    String body = webserver->raw().arg("plain");
     JsonDocument ddoc;
-    DeserializationError err = deserializeJson(ddoc, body);
-
-    if (err || !ddoc["rotation"].is<int>()) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Invalid JSON or missing rotation";
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_BAD_REQUEST, "application/json", json);
-
+    if (!readJsonBody(webserver, ddoc)) {
         return;
     }
 
-    int rotation = ddoc["rotation"].as<int>();
-    const int rotation_range_min = 0;
-    const int rotation_range_max = 7;
-
-    if (rotation < rotation_range_min || rotation > rotation_range_max) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] =
-            "rotation must be between " + String(rotation_range_min) + " and " + String(rotation_range_max);
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_BAD_REQUEST, "application/json", json);
-
+    if (!ddoc["rotation"].is<int>()) {
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "Invalid JSON or missing rotation");
         return;
     }
 
-    auto newRotation = static_cast<uint8_t>(rotation);
+    const int rotation = ddoc["rotation"].as<int>();
+    if (rotation < ROTATION_MIN || rotation > ROTATION_MAX) {
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "rotation must be between 0 and 7");
+        return;
+    }
+
+    const auto newRotation = static_cast<uint8_t>(rotation);
     configManager.setLCDRotation(newRotation);
-    String currentIP = "unknown";
-
-    if (wifiManager != nullptr) {
-        currentIP = wifiManager->getIP().toString();
-    }
-
-    DisplayManager::setRotation(newRotation, currentIP);
 
     if (!configManager.save()) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = "Failed to save config";
-
-        String json;
-        serializeJson(doc, json);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", json);
-
+        sendStatus(webserver, HTTP_CODE_INTERNAL_ERROR, "error", "Failed to save config");
         return;
     }
+
+    DisplayManager::setRotation(newRotation, "");
+    ScreenManager::settingsChanged();
 
     JsonDocument doc;
     doc["status"] = "ok";
     doc["rotation"] = newRotation;
-
-    String json;
-    serializeJson(doc, json);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
+    sendJson(webserver, HTTP_CODE_OK, doc);
 
     Logger::info(("Display rotation updated to " + String(newRotation)).c_str(), "API");
 }
@@ -832,34 +538,29 @@ void handleDisplayRotationSet(Webserver* webserver) {
 /**
  * @brief Handle OTA upload
  * @param webserver Pointer to the Webserver instance
- * @param mode Update mode U_FLASH U_FS
+ * @param mode Update mode U_FLASH or U_FS
  *
  * @return void
  */
 void handleOtaUpload(Webserver* webserver, int mode) {
     HTTPUpload& upload = webserver->raw().upload();
 
-    if (upload.status == UPLOAD_FILE_START && !checkAuth(webserver)) {
-        otaError = true;
-        otaStatus = "Unauthorized";
+    if (upload.status == UPLOAD_FILE_START) {
+        otaAuthFailed = !checkAuth(webserver);
+        if (otaAuthFailed) {
+            otaError = true;
+            otaCompleted = false;
+            otaStatus = "Unauthorized";
+            return;
+        }
+    }
 
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = AUTH_FAIL_MESSAGE;
-
-        String json;
-
-        serializeJson(doc, json);
-        setCorsHeaders(webserver);
-
-        webserver->raw().send(HTTP_CODE_UNAUTHORIZED, "application/json", json);
-
+    if (otaAuthFailed) {
         return;
     }
 
     switch (upload.status) {
         case UPLOAD_FILE_START:
-            // Hold off the web lifetime window for the duration of the flash.
             webserver->setBusy(true);
             otaHandleStart(upload, mode);
             break;
@@ -871,7 +572,7 @@ void handleOtaUpload(Webserver* webserver, int mode) {
             webserver->setBusy(false);
             break;
         case UPLOAD_FILE_ABORTED:
-            otaHandleAborted(upload);
+            otaHandleAborted();
             webserver->setBusy(false);
             break;
         default:
@@ -881,248 +582,27 @@ void handleOtaUpload(Webserver* webserver, int mode) {
 
 /**
  * @brief Handle OTA finished
- * @param webserver Pointer to the Webserver instance
- *
- * @return void
  */
 void handleOtaFinished(Webserver* webserver) {
-    if (!checkAuth(webserver)) {
-        JsonDocument doc;
-        doc["status"] = "error";
-        doc["message"] = AUTH_FAIL_MESSAGE;
-
-        String json;
-        serializeJson(doc, json);
-        setCorsHeaders(webserver);
-
-        webserver->raw().send(HTTP_CODE_UNAUTHORIZED, "application/json", json);
-
+    if (otaAuthFailed || !requireAuth(webserver)) {
+        otaAuthFailed = false;
         return;
     }
 
+    const bool failed = otaError || !otaCompleted || Update.hasError();
+
     JsonDocument doc;
-    int constexpr rebootDelayMs = 5000;
-
-    doc["status"] = "Upload successful";
-    doc["message"] = otaStatus;
-
-    if (otaError) {
-        doc["status"] = "Error";
-    }
+    doc["status"] = failed ? "error" : "ok";
+    doc["message"] = failed ? (otaStatus.isEmpty() ? String("OTA update failed") : otaStatus) : otaStatus;
 
     otaInProgress = false;
     otaCancelRequested = false;
 
-    String json;
-    serializeJson(doc, json);
+    sendJson(webserver, failed ? HTTP_CODE_INTERNAL_ERROR : HTTP_CODE_OK, doc);
 
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", json);
-
-    if (!otaError) {
-        delay(rebootDelayMs);
-        ESP.restart();  // NOLINT(readability-static-accessed-through-instance)
-    }
-}
-
-/**
- * @brief Play a GIF from LittleFS full screen
- *
- * @param webserver Pointer to the Webserver instance
- *
- * @return void
- */
-void handlePlayGif(Webserver* webserver) {
-    if (!requireAuth(webserver)) {
-        return;
-    }
-
-    String body = webserver->raw().arg("plain");
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, body);
-
-    if (err) {
-        JsonDocument resp;
-
-        resp["status"] = "error";
-        resp["message"] = "invalid json";
-
-        String jsonOut;
-
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", jsonOut);
-
-        return;
-    }
-
-    const char* name = doc["name"];
-    if (name == nullptr || strlen(name) == 0) {
-        JsonDocument resp;
-        resp["status"] = "error";
-        resp["message"] = "missing name";
-
-        String jsonOut;
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", jsonOut);
-
-        return;
-    }
-
-    String filename(name);
-    filename.replace("\\", "/");
-    filename = filename.substring(filename.lastIndexOf('/') + 1);
-
-    String path1 = String("/gifs/") + filename;
-    String path2 = String("/gif/") + filename;
-    String foundPath;
-
-    if (LittleFS.exists(path1)) {
-        foundPath = path1;
-    } else if (LittleFS.exists(path2)) {
-        foundPath = path2;
-    } else {
-        JsonDocument resp;
-
-        resp["status"] = "error";
-        resp["message"] = "file not found";
-
-        String jsonOut;
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_NOT_FOUND, "application/json", jsonOut);
-
-        return;
-    }
-
-    bool playOk = DisplayManager::playGifFullScreen(foundPath);
-
-    JsonDocument resp;
-
-    resp["status"] = playOk ? "playing" : "error";
-    resp["file"] = foundPath;
-
-    String jsonOut;
-
-    serializeJson(resp, jsonOut);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", jsonOut);
-}
-
-/**
- * @brief Stop currently playing GIF
- */
-void handleStopGif(Webserver* webserver) {
-    if (!requireAuth(webserver)) {
-        return;
-    }
-
-    JsonDocument resp;
-
-    const bool stopped = DisplayManager::stopGif();
-
-    resp["status"] = stopped ? "stopped" : "error";
-
-    String jsonOut;
-    serializeJson(resp, jsonOut);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", jsonOut);
-}
-
-/**
- * @brief Delete a GIF file from storage
- */
-void handleDeleteGif(Webserver* webserver) {
-    if (!requireAuth(webserver)) {
-        return;
-    }
-
-    String body = webserver->raw().arg("plain");
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, body);
-
-    if (err) {
-        JsonDocument resp;
-        resp["status"] = "error";
-        resp["message"] = "invalid json";
-
-        String jsonOut;
-
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", jsonOut);
-
-        return;
-    }
-
-    const char* name = doc["name"];
-    if (name == nullptr || strlen(name) == 0) {
-        JsonDocument resp;
-        resp["status"] = "error";
-        resp["message"] = "missing name";
-
-        String jsonOut;
-
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", jsonOut);
-
-        return;
-    }
-
-    String filename(name);
-    filename.replace("\\", "/");
-    filename = filename.substring(filename.lastIndexOf('/') + 1);
-    String path = String("/gif/") + filename;
-
-    if (!LittleFS.exists(path)) {
-        JsonDocument resp;
-        resp["status"] = "error";
-        resp["message"] = "file not found";
-
-        String jsonOut;
-
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_NOT_FOUND, "application/json", jsonOut);
-
-        return;
-    }
-
-    if (LittleFS.remove(path)) {
-        JsonDocument resp;
-        resp["status"] = "success";
-        resp["message"] = "file removed";
-        resp["file"] = path;
-
-        String jsonOut;
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_OK, "application/json", jsonOut);
-
-        Logger::info((String("Removed file: ") + path).c_str(), "API::GIF");
-    } else {
-        JsonDocument resp;
-        resp["status"] = "error";
-        resp["message"] = "failed to remove file";
-
-        String jsonOut;
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", jsonOut);
-
-        Logger::error((String("Failed to remove file: ") + path).c_str(), "API::GIF");
+    if (!failed) {
+        delay(OTA_REBOOT_DELAY_MS);
+        EspClass::restart();
     }
 }
 
@@ -1140,17 +620,12 @@ void handleWifiScan(Webserver* webserver) {
     if (wifiManager == nullptr) {
         doc["status"] = "error";
         sendJson(webserver, HTTP_CODE_OK, doc);
-
         return;
     }
 
-    // The scan runs asynchronously so this handler always returns straight
-    // away: a blocking scan would hold the radio long enough to drop a client
-    // connected to the device's own access point.
     if (WiFiManager::scanInProgress()) {
         doc["status"] = "scanning";
         sendJson(webserver, HTTP_CODE_OK, doc);
-
         return;
     }
 
@@ -1167,7 +642,6 @@ void handleWifiScan(Webserver* webserver) {
     sendJson(webserver, HTTP_CODE_OK, doc);
 }
 
-
 /**
  * @brief Handle WiFi connect request
  */
@@ -1176,22 +650,8 @@ void handleWifiConnect(Webserver* webserver) {
         return;
     }
 
-    String body = webserver->raw().arg("plain");
     JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, body);
-
-    if (err) {
-        JsonDocument resp;
-
-        resp["status"] = "error";
-        resp["message"] = "invalid json";
-
-        String jsonOut;
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", jsonOut);
-
+    if (!readJsonBody(webserver, doc)) {
         return;
     }
 
@@ -1199,46 +659,52 @@ void handleWifiConnect(Webserver* webserver) {
     const char* password = doc["password"] | "";
 
     if (strlen(ssid) == 0) {
-        JsonDocument resp;
-
-        resp["status"] = "error";
-        resp["message"] = "missing ssid";
-
-        String jsonOut;
-
-        serializeJson(resp, jsonOut);
-
-        setCorsHeaders(webserver);
-        webserver->raw().send(HTTP_CODE_INTERNAL_ERROR, "application/json", jsonOut);
-
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "missing ssid");
         return;
     }
 
-    bool connectOk = false;
-    if (wifiManager != nullptr) {
-        connectOk = wifiManager->connectToNetwork(ssid, password, WIFI_CONNECT_TIMEOUT_MS);
+    if (wifiManager == nullptr) {
+        sendStatus(webserver, HTTP_CODE_INTERNAL_ERROR, "error", "WiFi unavailable");
+        return;
     }
 
-    JsonDocument resp;
+    // In AP setup mode, switching to WIFI_STA drops the AP radio before a
+    // post-connect response could ever reach the browser. Acknowledge first,
+    // let the TCP reply flush, then connect and show the new IP on screen.
+    if (wifiManager->isApMode()) {
+        JsonDocument resp;
+        resp["status"] = "connecting";
+        resp["ssid"] = ssid;
+        resp["message"] = "Connecting to WiFi... check the device screen for the new IP.";
+        sendJson(webserver, HTTP_CODE_OK, resp);
 
+        delay(AP_FLUSH_DELAY_MS);
+        EspClass::wdtFeed();
+
+        if (wifiManager->connectToNetwork(ssid, password, WIFI_CONNECT_TIMEOUT_MS)) {
+            configManager.setWiFi(ssid, password);
+            configManager.save();
+        }
+        return;
+    }
+
+    const bool connectOk = wifiManager->connectToNetwork(ssid, password, WIFI_CONNECT_TIMEOUT_MS);
+
+    JsonDocument resp;
     resp["status"] = connectOk ? "connected" : "error";
     resp["ssid"] = ssid;
 
     if (connectOk) {
-        resp["ip"] = wifiManager->getIP().toString();
+        const String ipStr = wifiManager->getIP().toString();
+        resp["ip"] = ipStr;
+        resp["message"] = String("Connected — IP ") + ipStr;
         configManager.setWiFi(ssid, password);
         configManager.save();
+    } else {
+        resp["message"] = "Failed to connect to WiFi";
     }
 
-    if (!connectOk) {
-        resp["message"] = "failed to connect";
-    }
-
-    String jsonOut;
-    serializeJson(resp, jsonOut);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", jsonOut);
+    sendJson(webserver, HTTP_CODE_OK, resp);
 }
 
 /**
@@ -1250,156 +716,20 @@ void handleWifiStatus(Webserver* webserver) {
     }
 
     JsonDocument resp;
-
-    bool connected = (wifiManager != nullptr) && WiFiManager::isConnected();
+    const bool connected = (wifiManager != nullptr) && WiFiManager::isConnected();
+    const bool apMode = (wifiManager != nullptr) && wifiManager->isApMode();
 
     resp["connected"] = connected;
+    resp["ap_mode"] = apMode;
     resp["ssid"] = connected ? WiFiManager::getConnectedSSID() : "";
-    resp["ip"] = connected ? wifiManager->getIP().toString() : "";
+    resp["ip"] = (wifiManager != nullptr) ? wifiManager->getIP().toString() : "";
+    resp["rssi"] = connected ? static_cast<int>(WiFi.RSSI()) : 0;
 
-    String jsonOut;
-    serializeJson(resp, jsonOut);
-
-    setCorsHeaders(webserver);
-    webserver->raw().send(HTTP_CODE_OK, "application/json", jsonOut);
-}
-
-/**
- * @brief Handle OTA start
- *
- * @param upload Reference to the HTTPUpload object
- * @param mode Update mode U_FLASH or U_FS
- *
- * @return void
- */
-static void otaHandleStart(HTTPUpload& upload, int mode) {
-    Logger::info((String("OTA start: ") + upload.filename).c_str(), "API::OTA");
-
-    otaError = false;
-    otaSize = 0;
-    otaStatus = "";
-    otaInProgress = true;
-    otaCancelRequested = false;
-    otaTotal = static_cast<size_t>(upload.contentLength);
-
-    DisplayManager::clearScreen();
-    DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Uploading...", 2, LCD_WHITE, LCD_BLACK,
-                                    true);
-    DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
-
-    int constexpr security_space = 0x1000;
-    u_int constexpr bin_mask = 0xFFFFF000;
-
-    FSInfo fs_info;
-    LittleFS.info(fs_info);
-    size_t fsSize = fs_info.totalBytes;
-    size_t maxSketchSpace =
-        (ESP.getFreeSketchSpace() - security_space) &  // NOLINT(readability-static-accessed-through-instance)
-        bin_mask;
-    size_t place = (mode == U_FS) ? fsSize : maxSketchSpace;
-
-    if (!Update.begin(place, mode)) {
-        otaError = true;
-        otaStatus = Update.getErrorString();
-        Logger::error((String("Update.begin failed: ") + otaStatus).c_str(), "API::OTA");
-    }
-}
-
-/**
- * @brief Handle OTA write
- *
- * @param upload Reference to the HTTPUpload object
- *
- * @return void
- */
-static void otaHandleWrite(HTTPUpload& upload) {
-    if (!otaError) {
-        if (otaCancelRequested) {
-            Update.end();
-            otaError = true;
-            otaStatus = "Update canceled";
-            otaInProgress = false;
-            Logger::warn("OTA canceled by user", "API::OTA");
-
-            DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Canceled", 2, LCD_WHITE, LCD_BLACK,
-                                            true);
-            DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
-
-            return;
-        }
-
-        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-            otaError = true;
-            otaStatus = Update.getErrorString();
-            Logger::error((String("Write failed: ") + otaStatus).c_str(), "API::OTA");
-        }
-
-        otaSize += upload.currentSize;
-
-        float progress = 0.0F;
-        if (otaTotal > 0) {
-            progress = static_cast<float>(otaSize) / static_cast<float>(otaTotal);
-        }
-
-        DisplayManager::drawLoadingBar(progress, OTA_LOADING_Y_OFFSET);
-    }
-}
-
-/**
- * @brief Handle OTA end
- *
- * @param upload Reference to the HTTPUpload object
- * @param mode Update mode U_FLASH or U_FS
- *
- * @return void
- */
-static void otaHandleEnd(HTTPUpload& /*upload*/, int mode) {
-    if (!otaError) {
-        if (Update.end(true)) {
-            if (mode == U_FS) {
-                Logger::info("OTA FS update complete, mounting file system...", "API::OTA");
-                LittleFS.begin();
-            }
-
-            otaStatus = String("Update OK (") + String(otaSize) + " bytes)";
-            Logger::info(otaStatus.c_str(), "API::OTA");
-
-            DisplayManager::drawLoadingBar(1.0F, OTA_LOADING_Y_OFFSET);
-            DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Success!", 2, LCD_WHITE, LCD_BLACK,
-                                            true);
-        } else {
-            otaError = true;
-            otaStatus = Update.getErrorString();
-        }
-    }
-}
-
-/**
- * @brief Handle OTA aborted
- *
- * @param upload Reference to the HTTPUpload object
- *
- * @return void
- */
-static void otaHandleAborted(HTTPUpload& /*upload*/) {
-    Update.end();
-    otaError = true;
-    otaStatus = "Update aborted";
-    otaInProgress = false;
-    otaCancelRequested = false;
-
-    DisplayManager::drawTextWrapped(OTA_TEXT_X_OFFSET, OTA_TEXT_Y_OFFSET, "Aborted", 2, LCD_WHITE, LCD_BLACK, true);
-    DisplayManager::drawLoadingBar(0.0F, OTA_LOADING_Y_OFFSET);
+    sendJson(webserver, HTTP_CODE_OK, resp);
 }
 
 /**
  * @brief Serialize a document and send it as a JSON response
- *
- * @param webserver Pointer to the Webserver instance
- * @param code HTTP status code
- * @param doc The document to send
- *
- * @return void
  */
 void sendJson(Webserver* webserver, int code, const JsonDocument& doc) {
     String out;
@@ -1411,13 +741,6 @@ void sendJson(Webserver* webserver, int code, const JsonDocument& doc) {
 
 /**
  * @brief Send a short {status, message} response
- *
- * @param webserver Pointer to the Webserver instance
- * @param code HTTP status code
- * @param status Status word
- * @param message Human readable detail
- *
- * @return void
  */
 void sendStatus(Webserver* webserver, int code, const char* status, const char* message) {
     JsonDocument doc;
@@ -1432,11 +755,6 @@ void sendStatus(Webserver* webserver, int code, const char* status, const char* 
 
 /**
  * @brief Parse the request body as JSON, replying with 400 on failure
- *
- * @param webserver Pointer to the Webserver instance
- * @param doc Receives the parsed body
- *
- * @return true when the body parsed cleanly
  */
 auto readJsonBody(Webserver* webserver, JsonDocument& doc) -> bool {
     if (!webserver->raw().hasArg("plain") || webserver->raw().arg("plain").length() == 0) {

@@ -22,6 +22,7 @@
 
 #include <Arduino.h>
 #include <array>
+#include <cmath>
 
 #include "screens/ClockScreens.h"
 #include "screens/DrawUtils.h"
@@ -45,16 +46,20 @@ constexpr int16_t MINUTE_CHAR_OFFSET = 3;
 constexpr int16_t SECOND_COLON_OFFSET = 5;
 constexpr int16_t SECOND_CHAR_OFFSET = 6;
 constexpr int16_t SEG_DIGIT_COUNT = 4;
+constexpr uint8_t DIGIT_DASH = 10;
 constexpr uint8_t DIGIT_BLANK = 0xFF;
 constexpr int DECIMAL_BASE = 10;
+constexpr size_t MAX_EXTRA_CHARS = 20;
 
-// Layout for the seven-segment clock, sized to fill the 240px panel.
+// Layout for the seven-segment clock, mathematically centred on the 240px panel:
+//   4 digits (4*44=176) + 2 inner gaps (2*6=12) + 2 colon gaps (2*8=16) + colon (10) = 214px
+//   -> 13px outer margins on both sides, 8px gaps on both sides of the colon (centred at x=120).
 // NOLINTBEGIN(readability-magic-numbers)
 constexpr int16_t SEG_DIGIT_W = 44;
 constexpr int16_t SEG_DIGIT_H = 74;
 constexpr int16_t SEG_THICK = 10;
 constexpr int16_t SEG_GAP = 6;
-constexpr int16_t SEG_COLON_W = 12;
+constexpr int16_t SEG_COLON_GAP = 8;
 constexpr int16_t SEG_ROW_Y = 74;
 // NOLINTEND(readability-magic-numbers)
 }  // namespace
@@ -125,9 +130,15 @@ void TimeStyleScreen::drawBitmap(const LocalTime& local) {
     std::array<char, 4> hourBuf{};
     std::array<char, 4> minuteBuf{};
     std::array<char, 4> secondBuf{};
-    snprintf(hourBuf.data(), hourBuf.size(), "%02d", local.valid ? hour : 0);
-    snprintf(minuteBuf.data(), minuteBuf.size(), "%02d", local.valid ? local.minute : 0);
-    snprintf(secondBuf.data(), secondBuf.size(), "%02d", local.valid ? local.second : 0);
+    if (local.valid) {
+        snprintf(hourBuf.data(), hourBuf.size(), "%02d", hour);
+        snprintf(minuteBuf.data(), minuteBuf.size(), "%02d", local.minute);
+        snprintf(secondBuf.data(), secondBuf.size(), "%02d", local.second);
+    } else {
+        snprintf(hourBuf.data(), hourBuf.size(), "--");
+        snprintf(minuteBuf.data(), minuteBuf.size(), "--");
+        snprintf(secondBuf.data(), secondBuf.size(), "--");
+    }
 
     const auto glyph = static_cast<int16_t>(DrawUtils::GLYPH_W * size);
     const int16_t totalChars = showSeconds ? CHARS_WITH_SECONDS : CHARS_WITHOUT_SECONDS;
@@ -186,37 +197,37 @@ void TimeStyleScreen::drawSevenSegment(const LocalTime& local) {
 
     const int hour = TimeService::displayHour(local, cfg.format12h);
     const std::array<uint8_t, 4> digits = {
-        static_cast<uint8_t>(local.valid ? (hour / DECIMAL_BASE) : DIGIT_BLANK),
-        static_cast<uint8_t>(local.valid ? (hour % DECIMAL_BASE) : DIGIT_BLANK),
-        static_cast<uint8_t>(local.valid ? (local.minute / DECIMAL_BASE) : DIGIT_BLANK),
-        static_cast<uint8_t>(local.valid ? (local.minute % DECIMAL_BASE) : DIGIT_BLANK),
+        static_cast<uint8_t>(local.valid ? (hour / DECIMAL_BASE) : DIGIT_DASH),
+        static_cast<uint8_t>(local.valid ? (hour % DECIMAL_BASE) : DIGIT_DASH),
+        static_cast<uint8_t>(local.valid ? (local.minute / DECIMAL_BASE) : DIGIT_DASH),
+        static_cast<uint8_t>(local.valid ? (local.minute % DECIMAL_BASE) : DIGIT_DASH),
     };
 
     const auto groupWidth =
-        static_cast<int16_t>((SEG_DIGIT_COUNT * SEG_DIGIT_W) + (2 * SEG_GAP) + SEG_COLON_W + (2 * SEG_GAP));
-    auto xPos = static_cast<int16_t>((gfx->width() - groupWidth) / 2);
+        static_cast<int16_t>((SEG_DIGIT_COUNT * SEG_DIGIT_W) + (2 * SEG_GAP) + (2 * SEG_COLON_GAP) + SEG_THICK);
+    const auto startX = static_cast<int16_t>((gfx->width() - groupWidth) / 2);
+    const std::array<int16_t, 4> digitX = {
+        startX,
+        static_cast<int16_t>(startX + SEG_DIGIT_W + SEG_GAP),
+        static_cast<int16_t>(startX + (2 * SEG_DIGIT_W) + SEG_GAP + (2 * SEG_COLON_GAP) + SEG_THICK),
+        static_cast<int16_t>(startX + (3 * SEG_DIGIT_W) + (2 * SEG_GAP) + (2 * SEG_COLON_GAP) + SEG_THICK),
+    };
 
     for (size_t i = 0; i < digits.size(); ++i) {
-        if (i == static_cast<size_t>(FIRST_COLON_OFFSET)) {
-            xPos = static_cast<int16_t>(xPos + SEG_COLON_W + (2 * SEG_GAP));
-        }
-
         if (digits[i] != _lastDigits[i]) {
             const uint16_t color = (i < static_cast<size_t>(FIRST_COLON_OFFSET)) ? cfg.hour_color : cfg.minute_color;
-            DrawUtils::sevenSegDigit(xPos, SEG_ROW_Y, SEG_DIGIT_W, SEG_DIGIT_H, SEG_THICK, digits[i], color, BG_COLOR);
+            DrawUtils::sevenSegDigit(digitX[i], SEG_ROW_Y, SEG_DIGIT_W, SEG_DIGIT_H, SEG_THICK, digits[i], color,
+                                     BG_COLOR);
             _lastDigits[i] = digits[i];
         }
-
-        xPos = static_cast<int16_t>(xPos + SEG_DIGIT_W + SEG_GAP);
     }
 
-    const bool colonOn = TimeService::colonVisible(local, cfg.colon_blink);
+    const bool colonOn = local.valid && TimeService::colonVisible(local, cfg.colon_blink);
     if (colonOn != _lastColonVisible || !_colonPainted) {
         _lastColonVisible = colonOn;
         _colonPainted = true;
 
-        const auto colonX =
-            static_cast<int16_t>(((gfx->width() - groupWidth) / 2) + (FIRST_COLON_OFFSET * SEG_DIGIT_W) + (2 * SEG_GAP));
+        const auto colonX = static_cast<int16_t>(startX + (2 * SEG_DIGIT_W) + SEG_GAP + SEG_COLON_GAP);
         DrawUtils::sevenSegColon(colonX, SEG_ROW_Y, SEG_DIGIT_H, SEG_THICK, colonOn, cfg.minute_color, BG_COLOR);
     }
 }
@@ -243,11 +254,19 @@ void TimeStyleScreen::drawSecondaryRow(const LocalTime& local) {
     String extra;
     if (_style == STYLE_WITH_WEATHER) {
         const WeatherNow& weather = WeatherClient::current();
+        const String meridiem = (cfg.format12h && local.valid) ? (TimeService::isPm(local) ? "PM " : "AM ") : "";
         if (weather.valid) {
-            extra = String(WeatherClient::toDisplayTemp(weather.tempC), 1) + String(WeatherClient::temperatureUnit()) +
-                    "  " + WeatherClient::conditionLabel(weather.condition);
+            const float displayTemp = WeatherClient::toDisplayTemp(weather.tempC);
+            const char* cond = WeatherClient::conditionLabel(weather.condition);
+            const char* unit = WeatherClient::temperatureUnit();
+
+            extra = meridiem + String(displayTemp, 1) + unit + " " + cond;
+            if (extra.length() > MAX_EXTRA_CHARS) {
+                const int rounded = static_cast<int>(std::lround(displayTemp));
+                extra = meridiem + String(rounded) + unit + " " + cond;
+            }
         } else {
-            extra = "--";
+            extra = meridiem + "--";
         }
     } else if (cfg.format12h && local.valid) {
         extra = TimeService::isPm(local) ? "PM" : "AM";

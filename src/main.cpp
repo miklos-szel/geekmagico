@@ -56,9 +56,12 @@ ESP8266HTTPUpdateServer httpUpdater;
 // Changing it makes every existing device unable to decrypt its stored WiFi
 // credentials after an OTA, so it keeps its pre-fork value on purpose.
 static constexpr const char* KV_SALT_STR = "GeekMagicOpenFirmwareIsAwesome";
+#if LOG_COMPILE_LEVEL <= 1
 static size_t initial_free_heap = 0;
 static constexpr size_t FREE_BUF_SIZE = 32;
 static constexpr size_t MSG_BUF_SIZE = 96;
+#endif
+static unsigned long loopStartedAtMs = 0;
 
 static constexpr uint32_t SERIAL_BAUD_RATE = 115200;
 static constexpr uint32_t BOOT_DELAY_MS = 200;
@@ -75,6 +78,7 @@ static constexpr const char* METRICS_ENDPOINT = METRICS_URL;
 Webserver* webserver = nullptr;
 NTPClient* ntpClient = nullptr;
 
+#if LOG_COMPILE_LEVEL <= 1
 /**
  * @brief Formats bytes into a human-readable string
  *
@@ -98,6 +102,7 @@ static void formatBytes(size_t value, char* outBuf, size_t outBufSize) {
         snprintf(outBuf, outBufSize, "%.1f %s", val, UNITS[unit]);
     }
 }
+#endif
 
 /**
  * @brief Check whether LittleFS contains at least one entry
@@ -119,6 +124,21 @@ void setup() {
     Serial.println("");
     Logger::info(("GeekMagicO " + String(PROJECT_VER_STR)).c_str());
 
+    SecureStorage::setSalt(KV_SALT_STR);
+
+    if (configManager.secure.begin()) {
+        Logger::info("SecureStorage initialized successfully", "ConfigManager");
+    }
+
+    // Check boot-loop BEFORE mounting LittleFS or parsing config.json so a
+    // corrupt filesystem or config file can never prevent entering Rescue Mode.
+    if (RescueMode::checkBootLoop()) {
+        RescueMode::run();
+        EspClass::wdtEnable(WDTO_2S);
+
+        return;
+    }
+
     constexpr int TOTAL_STEPS = 5;
     int step = 0;
     const bool littleFsMounted = LittleFS.begin();
@@ -132,12 +152,6 @@ void setup() {
         Logger::warn("LittleFS mounted but empty, static web UI disabled", "Global");
     }
 
-    SecureStorage::setSalt(KV_SALT_STR);
-
-    if (configManager.secure.begin()) {
-        Logger::info("SecureStorage initialized successfully", "ConfigManager");
-    }
-
     if (configManager.load()) {
         Logger::info("Configuration loaded successfully");
     }
@@ -145,13 +159,6 @@ void setup() {
     // Apply the last resolved offset straight away so the clock is not visibly
     // wrong for the seconds it takes to join WiFi and look one up again.
     TimeService::restoreCachedOffset();
-
-    if (RescueMode::checkBootLoop()) {
-        RescueMode::run();
-        EspClass::wdtEnable(WDTO_2S);
-
-        return;
-    }
 
     step += 2;
 
@@ -187,7 +194,9 @@ void setup() {
     webserver = new Webserver();
     webserver->begin();
 
-    initial_free_heap = ESP.getFreeHeap();  // NOLINT(readability-static-accessed-through-instance)
+#if LOG_COMPILE_LEVEL <= 1
+    initial_free_heap = EspClass::getFreeHeap();
+#endif
 
     DisplayManager::drawLoadingBar((float)step / TOTAL_STEPS, LOADING_BAR_Y);
 
@@ -200,7 +209,6 @@ void setup() {
         Logger::warn("Enabled legacy OTA route because LittleFS is unavailable or empty", "Global");
     } else {
         webserver->serveStaticC("/", "/web/index.html", "text/html");
-        webserver->serveStaticC("/config.json", "/config.json", "application/json");
         webserver->registerGenericStaticFallback("/web", true);
     }
 
@@ -245,6 +253,7 @@ void setup() {
 
     // enable watchdog before going to loop()
     // 2 seconds should be way more than the main loop needs to do stuff
+    loopStartedAtMs = millis();
     EspClass::wdtEnable(WDTO_2S);
 }
 
@@ -254,10 +263,8 @@ void loop() {
         return;
     }
 
-    static bool bootStableMarked = false;
-    if (!bootStableMarked && millis() >= BOOT_STABLE_MS) {
-        RescueMode::markBootStable();
-        bootStableMarked = true;
+    if (wifiManager != nullptr) {
+        wifiManager->loop();
     }
 
     if (webserver != nullptr) {
@@ -284,6 +291,7 @@ void loop() {
         DashboardManager::update();
     }
 
+#if LOG_COMPILE_LEVEL <= 1
     static unsigned long last_free_heap_log = 0;
     static constexpr unsigned long FREE_HEAP_LOG_INTERVAL_MS = 10000UL;
     unsigned long now = millis();
@@ -294,12 +302,20 @@ void loop() {
         char initBuf[FREE_BUF_SIZE];
         char msgBuf[MSG_BUF_SIZE];
 
-        formatBytes(ESP.getFreeHeap(), freeBuf,  // NOLINT(readability-static-accessed-through-instance)
-                    sizeof(freeBuf));
+        formatBytes(EspClass::getFreeHeap(), freeBuf, sizeof(freeBuf));
         formatBytes(initial_free_heap, initBuf, sizeof(initBuf));
 
         snprintf(msgBuf, sizeof(msgBuf), "Free heap: %s (initial: %s)", freeBuf, initBuf);
         Logger::info(msgBuf);
+    }
+#endif
+
+    // Only clear crash counters after the device has survived BOOT_STABLE_MS
+    // inside loop() with all subsystems ticking cleanly.
+    static bool bootStableMarked = false;
+    if (!bootStableMarked && (millis() - loopStartedAtMs) >= BOOT_STABLE_MS) {
+        RescueMode::markBootStable();
+        bootStableMarked = true;
     }
 
     EspClass::wdtFeed();  // kick watchdog

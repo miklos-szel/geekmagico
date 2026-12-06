@@ -1,32 +1,27 @@
-<nav class="gm-nav">
-  <ul>
-    <li><a href="./network.html" data-page="network">Network</a></li>
-    <li><a href="./weather.html" data-page="weather">Weather</a></li>
-    <li><a href="./time.html" data-page="time">Time</a></li>
-    <li><a href="./image.html" data-page="image">Pictures</a></li>
-    <li><a href="./settings.html" data-page="settings">Settings</a></li>
-  </ul>
-</nav>
-<div x-data="themeSwitcher()">
-    <button
-      @click="toggleTheme"
-      aria-label="Switch theme"
-      class="theme-switch-btn"
-    >
-      <span
-        class="theme-icon"
-        style="
-          vertical-align: middle;
-          display: inline-block;
-          position: relative;
-          width: 24px;
-          height: 24px;
-        "
+<header class="gm-nav">
+  <div class="gm-nav-inner container">
+    <a class="gm-brand" href="./network.html">GeekMagicO</a>
+    <nav aria-label="Primary">
+      <ul>
+        <li><a href="./network.html" data-page="network">Network</a></li>
+        <li><a href="./weather.html" data-page="weather">Weather</a></li>
+        <li><a href="./time.html" data-page="time">Time</a></li>
+        <li><a href="./image.html" data-page="image">Pictures</a></li>
+        <li><a href="./settings.html" data-page="settings">Settings</a></li>
+      </ul>
+    </nav>
+    <div x-data="themeSwitcher()" x-init="init()">
+      <button
+        type="button"
+        @click="toggleTheme()"
+        :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
+        :title="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
+        class="theme-switch-btn"
       >
         <svg
-          id="theme-svg-icon"
-          width="24"
-          height="24"
+          x-show="!isDark"
+          width="20"
+          height="20"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -34,41 +29,23 @@
           stroke-linecap="round"
           stroke-linejoin="round"
         >
-          <circle
-            id="theme-main-circle"
-            cx="12"
-            cy="12"
-            r="6.2"
-            fill="currentColor"
-            stroke="none"
-          />
-          <g id="theme-sun-rays" fill="currentColor" stroke="none">
-            <circle cx="12" cy="2.5" r="1.5" />
-            <circle cx="12" cy="21.5" r="1.5" />
-            <circle cx="2.5" cy="12" r="1.5" />
-            <circle cx="21.5" cy="12" r="1.5" />
-            <circle cx="5.1" cy="5.1" r="1.5" />
-            <circle cx="18.9" cy="18.9" r="1.5" />
-            <circle cx="5.1" cy="18.9" r="1.5" />
-            <circle cx="18.9" cy="5.1" r="1.5" />
-          </g>
-          <mask id="moon-mask">
-            <rect x="0" y="0" width="24" height="24" fill="white" />
-            <circle id="moon-cut" cx="16" cy="12" r="8" fill="black" />
-          </mask>
-          <circle
-            id="theme-moon"
-            cx="12"
-            cy="12"
-            r="8"
-            fill="currentColor"
-            stroke="none"
-            mask="url(#moon-mask)"
-            style="display: none"
-          />
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
         </svg>
-      </span>
-    </button>
+        <svg
+          x-show="isDark"
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+      </button>
+    </div>
   </div>
-<div id="theme-waterdrop-overlay"></div>
-
+</header>

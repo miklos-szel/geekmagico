@@ -41,9 +41,12 @@ class NTPClient {
     uint8_t _maxRetries = 3;
     time_t _lastSync = 0;
     bool _lastOk = false;
+    bool _syncInFlight = false;
+    uint32_t _syncStartedMs = 0;
     String _lastStatus = "never synced";
-    unsigned long _nextSyncAttemptMs = 0;
-    void performSync();
+    uint32_t _nextSyncAttemptMs = 0;
+    void startSyncAttempt();
+    void completeSync(time_t now);
 };
 
 #endif  // NTP_CLIENT_H

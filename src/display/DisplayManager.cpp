@@ -45,7 +45,7 @@ static constexpr uint32_t LCD_BEGIN_DELAY_MS = 10;
 static constexpr int16_t DISPLAY_PADDING = 10;
 static constexpr int16_t DISPLAY_INFO_Y = 100;
 
-static constexpr int WRAP_MAX_CHARS = 128;
+static constexpr int WRAP_MAX_CHARS = 44;
 static constexpr int WRAP_MAX_LINE_SLOTS = 10;
 
 /**
@@ -551,9 +551,8 @@ auto DisplayManager::begin() -> void { lcdEnsureInit(); }
  *
  * @return void
  */
-auto DisplayManager::setRotation(uint8_t rotation, String currentIP) -> void {
+auto DisplayManager::setRotation(uint8_t rotation, String /*currentIP*/) -> void {
     g_lcd.setRotation(rotation);
-    DisplayManager::drawStartup(currentIP);
 
     Logger::info(("Rotation set to " + String(rotation)).c_str(), "DisplayManager");
 }
@@ -564,15 +563,6 @@ auto DisplayManager::setRotation(uint8_t rotation, String currentIP) -> void {
  * @return void
  */
 auto DisplayManager::drawStartup(String currentIP) -> void {
-    int constexpr rgbDelayMs = 1000;
-
-    g_lcd.fillScreen(LCD_RED);
-    delay(rgbDelayMs);
-    g_lcd.fillScreen(LCD_GREEN);
-    delay(rgbDelayMs);
-    g_lcd.fillScreen(LCD_BLUE);
-    delay(rgbDelayMs);
-
     g_lcd.fillScreen(LCD_BLACK);
 
     int constexpr titleY = 10;
@@ -628,18 +618,22 @@ void DisplayManager::drawTextWrapped(int16_t xPos, int16_t yPos, const String& t
  */
 void DisplayManager::drawLoadingBar(float progress, int yPos, int barWidth, int barHeight, uint16_t fgColor,
                                     uint16_t bgColor) {
+    const float clamped = std::min(1.0F, std::max(0.0F, progress));
     auto barXPos = (static_cast<int32_t>(LCD_W) - static_cast<int32_t>(barWidth)) / 2;
     auto barXPos16 = static_cast<int16_t>(barXPos);
     auto yPos16 = static_cast<int16_t>(yPos);
     auto barWidth16 = static_cast<int16_t>(barWidth);
     auto barHeight16 = static_cast<int16_t>(barHeight);
 
-    g_lcd.fillRect(barXPos16, yPos16, barWidth16, barHeight16, bgColor);
-
-    auto fillWidthF = static_cast<float>(barWidth) * progress;
+    auto fillWidthF = static_cast<float>(barWidth) * clamped;
     auto fillWidth16 = static_cast<int16_t>(fillWidthF);
+
     if (fillWidth16 > 0) {
         g_lcd.fillRect(barXPos16, yPos16, fillWidth16, barHeight16, fgColor);
+    }
+    if (fillWidth16 < barWidth16) {
+        g_lcd.fillRect(static_cast<int16_t>(barXPos16 + fillWidth16), yPos16,
+                       static_cast<int16_t>(barWidth16 - fillWidth16), barHeight16, bgColor);
     }
 
     yield();

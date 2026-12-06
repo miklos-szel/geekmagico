@@ -31,8 +31,9 @@
 
 #include "web/Webserver.h"
 
-static constexpr size_t URI_BUF_SIZE = 192;
-static constexpr size_t PATH_BUF_SIZE = 256;
+static constexpr size_t URI_BUF_SIZE = 96;
+static constexpr size_t PATH_BUF_SIZE = 128;
+static constexpr size_t LOG_MSG_BUF_SIZE = 128;
 static constexpr bool LOG_STATIC_HIT_INFO = false;
 static constexpr unsigned long MS_PER_SECOND = 1000UL;
 
@@ -274,7 +275,7 @@ void Webserver::serveStaticC(const char* uriC, const char* pathC, const char* co
         const char* contentTypeStr = contentTypeC;
 
         if (!LittleFS.exists(chosenPath)) {
-            char msg[320];
+            char msg[LOG_MSG_BUF_SIZE];
             snprintf(msg, sizeof(msg), "File not found: %s", chosenPath);
             Logger::error(msg, "Webserver");
             _server.send(HTTP_CODE_NOT_FOUND, "text/plain", "Not found");
@@ -284,7 +285,7 @@ void Webserver::serveStaticC(const char* uriC, const char* pathC, const char* co
 
         File f = LittleFS.open(chosenPath, "r");
         if (!f) {
-            char msg[320];
+            char msg[LOG_MSG_BUF_SIZE];
             snprintf(msg, sizeof(msg), "Failed to open file: %s", chosenPath);
             Logger::error(msg, "Webserver");
             _server.send(HTTP_CODE_INTERNAL_ERROR, "text/plain", "Open failed");
@@ -316,7 +317,7 @@ void Webserver::serveStaticC(const char* uriC, const char* pathC, const char* co
         f.close();
 
         if (LOG_STATIC_HIT_INFO) {
-            char infoMsg[320];
+            char infoMsg[LOG_MSG_BUF_SIZE];
             snprintf(infoMsg, sizeof(infoMsg), "Served %s for URI: %s", chosenPath, uriC);
             Logger::info(infoMsg, "Webserver");
         }
@@ -397,25 +398,29 @@ void Webserver::registerGenericStaticFallback(  // NOLINT(readability-convert-me
             return;
         }
 
-        char uriBuf[URI_BUF_SIZE] = {0};
-        char fsPath[PATH_BUF_SIZE] = {0};
-        char chosenPath[PATH_BUF_SIZE] = {0};
-
-        strncpy(uriBuf, uri.c_str(), sizeof(uriBuf) - 1);
-
-        if (snprintf(fsPath, sizeof(fsPath), "%s%s", basePath.c_str(), uriBuf) <= 0) {
-            _server.send(HTTP_CODE_INTERNAL_ERROR, "text/plain", "Path error");
+        // Reject path traversal attempts so requests cannot escape /web.
+        if (uri.indexOf("..") >= 0 || uri.indexOf('\\') >= 0) {
+            _server.send(HTTP_CODE_BAD_REQUEST, "text/plain", "Invalid path");
             return;
         }
 
-        if (LittleFS.exists(fsPath)) {
-            strncpy(chosenPath, fsPath, sizeof(chosenPath) - 1);
-        } else {
+        char uriBuf[URI_BUF_SIZE] = {0};
+        char fsPath[PATH_BUF_SIZE] = {0};
+
+        strncpy(uriBuf, uri.c_str(), sizeof(uriBuf) - 1);
+
+        const int written = snprintf(fsPath, sizeof(fsPath), "%s%s", basePath.c_str(), uriBuf);
+        if (written <= 0 || static_cast<size_t>(written) >= sizeof(fsPath)) {
+            _server.send(HTTP_CODE_BAD_REQUEST, "text/plain", "Path too long");
+            return;
+        }
+
+        if (!LittleFS.exists(fsPath)) {
             _server.send(HTTP_CODE_NOT_FOUND, "text/plain", "Not found");
             return;
         }
 
-        File f = LittleFS.open(chosenPath, "r");
+        File f = LittleFS.open(fsPath, "r");
         if (!f) {
             _server.send(HTTP_CODE_INTERNAL_ERROR, "text/plain", "Open failed");
             return;
@@ -428,8 +433,8 @@ void Webserver::registerGenericStaticFallback(  // NOLINT(readability-convert-me
         f.close();
 
         if (LOG_STATIC_HIT_INFO) {
-            char infoMsg[320];
-            snprintf(infoMsg, sizeof(infoMsg), "Served %s for URI: %s", chosenPath, uriBuf);
+            char infoMsg[LOG_MSG_BUF_SIZE];
+            snprintf(infoMsg, sizeof(infoMsg), "Served %s for URI: %s", fsPath, uriBuf);
             Logger::info(infoMsg, "Webserver");
         }
     });
