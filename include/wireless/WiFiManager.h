@@ -31,6 +31,7 @@ class WiFiManager {
    public:
     WiFiManager(const char* staSsid, const char* staPass, const char* apSsid, const char* apPass);
     void begin();
+    void loop();
     bool startStationMode();
     bool startAccessPointMode();
     bool isApMode() const;
@@ -46,11 +47,12 @@ class WiFiManager {
     static String getConnectedSSID();
 
    private:
-    const char* _staSsid;
-    const char* _staPass;
+    String _staSsid;
+    String _staPass;
     const char* _apSsid;
     const char* _apPass;
     bool _apMode = false;
+    uint32_t _nextApRetryMs = 0;
 };
 
 #endif  // WIFI_MANAGER_H

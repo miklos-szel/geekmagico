@@ -57,6 +57,7 @@ class FileStore {
 
     static void listInto(const char* dir, JsonArray files);
 
+    static void space(size_t& total, size_t& used, size_t& free);
     static auto totalBytes() -> size_t;
     static auto usedBytes() -> size_t;
     static auto freeBytes() -> size_t;

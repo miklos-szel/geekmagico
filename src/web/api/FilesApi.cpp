@@ -45,6 +45,7 @@ constexpr size_t FREE_SPACE_SLACK = 8192;
 
 File uploadFile;
 bool uploadFailed = false;
+bool uploadAuthFailed = false;
 String uploadPath;
 String uploadMessage;
 
@@ -80,15 +81,64 @@ void filesList(Webserver* webserver) {
 
     JsonDocument doc;
     doc["dir"] = dir;
+    doc["current"] = configManager.settings.pictures.current.c_str();
 
     JsonArray files = doc["files"].to<JsonArray>();
     FileStore::listInto(dir, files);
 
-    doc["totalBytes"] = FileStore::totalBytes();
-    doc["usedBytes"] = FileStore::usedBytes();
-    doc["freeBytes"] = FileStore::freeBytes();
+    size_t totalBytes = 0;
+    size_t usedBytes = 0;
+    size_t freeBytes = 0;
+    FileStore::space(totalBytes, usedBytes, freeBytes);
+
+    doc["totalBytes"] = totalBytes;
+    doc["usedBytes"] = usedBytes;
+    doc["freeBytes"] = freeBytes;
 
     sendJson(webserver, HTTP_CODE_OK, doc);
+}
+
+/**
+ * @brief Stream a single media file for on-demand preview in the web UI
+ */
+void filesRaw(Webserver* webserver) {
+    if (!requireAuth(webserver)) {
+        return;
+    }
+
+    const char* dir = resolveDir(webserver);
+    if (dir == nullptr) {
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "Unknown directory");
+        return;
+    }
+
+    if (!webserver->raw().hasArg("name")) {
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "name is required");
+        return;
+    }
+
+    const String clean = FileStore::sanitizeName(webserver->raw().arg("name"));
+    if (clean.isEmpty() || !FileStore::isDisplayable(clean)) {
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "Invalid filename");
+        return;
+    }
+
+    const String path = String(dir) + "/" + clean;
+    File file = LittleFS.open(path, "r");
+    if (!file) {
+        sendStatus(webserver, HTTP_CODE_NOT_FOUND, "error", "File not found");
+        return;
+    }
+
+    String lower = clean;
+    lower.toLowerCase();
+    const char* contentType = lower.endsWith(".gif") ? "image/gif" : "image/jpeg";
+
+    setCorsHeaders(webserver);
+    webserver->raw().sendHeader("Cache-Control", "private, max-age=300");
+    webserver->raw().setContentLength(file.size());
+    webserver->raw().streamFile(file, contentType);
+    file.close();
 }
 
 void filesDelete(Webserver* webserver) {
@@ -179,12 +229,14 @@ void filesSet(Webserver* webserver) {
  */
 void uploadBegin(Webserver* webserver) {
     uploadFailed = false;
+    uploadAuthFailed = false;
     uploadMessage = "";
     // Cleared up front so a rejected request can't have uploadFinish() act on
     // a still-existing file from the previous, unrelated upload.
     uploadPath = "";
 
     if (!checkAuth(webserver)) {
+        uploadAuthFailed = true;
         uploadFailed = true;
         uploadMessage = "Authentication required";
         return;
@@ -304,6 +356,12 @@ void filesUpload(Webserver* webserver) {
  * @brief Reply once the upload body has been consumed
  */
 void filesUploadDone(Webserver* webserver) {
+    if (uploadAuthFailed) {
+        uploadAuthFailed = false;
+        requireAuth(webserver);
+        return;
+    }
+
     if (uploadFailed) {
         sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error",
                    uploadMessage.isEmpty() ? "Upload failed" : uploadMessage.c_str());
@@ -344,6 +402,10 @@ void registerFilesApi(Webserver* webserver) {
     // requestBody=application/json requestBodySchema=name:string
     // responses=200:application/json,400:application/json,401:application/json,404:application/json
     webserver->raw().on("/api/v1/files", HTTP_DELETE, [webserver]() { filesDelete(webserver); });
+
+    // @openapi {get} /files/raw version=v1 group=Files summary="Stream a media file for preview" requiresAuth=true
+    // responses=200:image/jpeg,400:application/json,401:application/json,404:application/json
+    webserver->raw().on("/api/v1/files/raw", HTTP_GET, [webserver]() { filesRaw(webserver); });
 
     // @openapi {post} /files/set version=v1 group=Files summary="Select the active file" requiresAuth=true
     // requestBody=application/json requestBodySchema=name:string

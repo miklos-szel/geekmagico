@@ -125,7 +125,9 @@ void TimeService::setOffsetSeconds(TzOffsetSource source, int32_t offsetSeconds)
     sourceSeconds.at(source) = offsetSeconds;
     sourceKnown.at(source) = true;
 
-    if (source != TZ_OFFSET_CACHED) {
+    // Only persist to the boot cache when this source actually wins precedence,
+    // so a lower-precedence IP lookup never clobbers a city offset from weather.
+    if (source != TZ_OFFSET_CACHED && source == winningSource()) {
         cacheOffsetMinutes(static_cast<int16_t>(offsetSeconds / SECONDS_PER_MINUTE));
     }
 }

@@ -33,7 +33,7 @@ namespace {
 // Segment layout, clockwise from the top bar then the two inner bars:
 //   0 top, 1 top-right, 2 bottom-right, 3 bottom, 4 bottom-left,
 //   5 top-left, 6 middle
-constexpr std::array<uint8_t, 10> SEVEN_SEG_DIGITS = {
+constexpr std::array<uint8_t, 11> SEVEN_SEG_DIGITS = {
     0b0111111,  // 0
     0b0000110,  // 1
     0b1011011,  // 2
@@ -44,6 +44,7 @@ constexpr std::array<uint8_t, 10> SEVEN_SEG_DIGITS = {
     0b0000111,  // 7
     0b1111111,  // 8
     0b1101111,  // 9
+    0b1000000,  // 10 = dash (pre-sync placeholder)
 };
 
 constexpr uint8_t SEG_TOP = 0;
@@ -53,7 +54,7 @@ constexpr uint8_t SEG_BOTTOM = 3;
 constexpr uint8_t SEG_BOTTOM_LEFT = 4;
 constexpr uint8_t SEG_TOP_LEFT = 5;
 constexpr uint8_t SEG_MIDDLE = 6;
-constexpr uint8_t MAX_DIGIT = 9;
+constexpr uint8_t MAX_DIGIT = 10;
 
 // Eight compass points, scaled by 10 so the maths stays in integers.
 struct RayOffset {
@@ -189,6 +190,18 @@ auto DrawUtils::cachedText(int16_t xPos, int16_t yPos, const String& text, Strin
         return false;
     }
 
+    const int16_t textH = DrawUtils::textHeight(size);
+    const int16_t newWidth = DrawUtils::textWidth(text, size);
+    int16_t newX = xPos;
+    if (align == ALIGN_CENTER) {
+        newX = static_cast<int16_t>(xPos - (newWidth / 2));
+    } else if (align == ALIGN_RIGHT) {
+        newX = static_cast<int16_t>(xPos - newWidth);
+    }
+
+    // drawText paints an opaque background per glyph, so only clear leftover
+    // overhang strips when the new string is narrower than the previous one.
+    // This eliminates the full-box blink on every clock tick.
     if (cache.length() != 0) {
         const int16_t oldWidth = DrawUtils::textWidth(cache, size);
         int16_t oldX = xPos;
@@ -198,10 +211,23 @@ auto DrawUtils::cachedText(int16_t xPos, int16_t yPos, const String& text, Strin
             oldX = static_cast<int16_t>(xPos - oldWidth);
         }
 
-        gfx->fillRect(oldX, yPos, oldWidth, DrawUtils::textHeight(size), background);
+        if (newWidth == 0) {
+            gfx->fillRect(oldX, yPos, oldWidth, textH, background);
+        } else {
+            if (oldX < newX) {
+                gfx->fillRect(oldX, yPos, static_cast<int16_t>(newX - oldX), textH, background);
+            }
+            const auto oldEnd = static_cast<int16_t>(oldX + oldWidth);
+            const auto newEnd = static_cast<int16_t>(newX + newWidth);
+            if (oldEnd > newEnd) {
+                gfx->fillRect(newEnd, yPos, static_cast<int16_t>(oldEnd - newEnd), textH, background);
+            }
+        }
     }
 
-    DrawUtils::drawText(xPos, yPos, text, size, foreground, background, align);
+    if (newWidth > 0) {
+        DrawUtils::drawText(xPos, yPos, text, size, foreground, background, align);
+    }
     cache = text;
 
     return true;
@@ -239,7 +265,8 @@ void DrawUtils::sevenSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t
 
     const auto half = static_cast<int16_t>(height / 2);
     const auto inner = static_cast<int16_t>(width - (2 * thickness));
-    const auto vertical = static_cast<int16_t>(half - thickness);
+    const auto topVertical = static_cast<int16_t>(half - thickness);
+    const auto bottomVertical = static_cast<int16_t>(height - half - thickness);
 
     if (segmentOn(digit, SEG_TOP)) {
         gfx->fillRect(static_cast<int16_t>(xPos + thickness), yPos, inner, thickness, foreground);
@@ -253,18 +280,18 @@ void DrawUtils::sevenSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t
                       thickness, foreground);
     }
     if (segmentOn(digit, SEG_TOP_LEFT)) {
-        gfx->fillRect(xPos, static_cast<int16_t>(yPos + thickness), thickness, vertical, foreground);
+        gfx->fillRect(xPos, static_cast<int16_t>(yPos + thickness), thickness, topVertical, foreground);
     }
     if (segmentOn(digit, SEG_TOP_RIGHT)) {
         gfx->fillRect(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + thickness), thickness,
-                      vertical, foreground);
+                      topVertical, foreground);
     }
     if (segmentOn(digit, SEG_BOTTOM_LEFT)) {
-        gfx->fillRect(xPos, static_cast<int16_t>(yPos + half), thickness, vertical, foreground);
+        gfx->fillRect(xPos, static_cast<int16_t>(yPos + half), thickness, bottomVertical, foreground);
     }
     if (segmentOn(digit, SEG_BOTTOM_RIGHT)) {
         gfx->fillRect(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + half), thickness,
-                      vertical, foreground);
+                      bottomVertical, foreground);
     }
 }
 

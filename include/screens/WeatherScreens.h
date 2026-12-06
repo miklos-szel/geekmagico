@@ -40,12 +40,16 @@ class WeatherClockScreen : public Screen {
     auto name() const -> const char* override { return "Weather Clock Today"; }
 
    private:
-    String _timeCache;
+    String _hourCache;
+    String _minuteCache;
+    String _ampmCache;
     String _dateCache;
     String _tempCache;
     String _conditionCache;
     String _detailCache;
     String _noDataCache;
+    bool _lastColonVisible = true;
+    bool _colonPainted = false;
 
     // Condition the icon currently shows. 0xFF forces a repaint next tick.
     uint8_t _iconCondition = 0xFF;
@@ -65,10 +69,13 @@ class WeatherForecastScreen : public Screen {
 
    private:
     static constexpr uint32_t REFRESH_INTERVAL_MS = 1800000UL;
+    static constexpr uint32_t RETRY_INTERVAL_MS = 60000UL;
 
     uint32_t _lastFetchMs = 0;
+    uint32_t _lastAttemptMs = 0;
     bool _fetched = false;
     String _headerCache;
+    std::array<String, FORECAST_DAYS> _labelCache;
     std::array<String, FORECAST_DAYS> _rangeCache;
     std::array<uint8_t, FORECAST_DAYS> _conditionCache{};
 };
@@ -85,8 +92,12 @@ class SimpleWeatherClockScreen : public Screen {
     auto name() const -> const char* override { return "Simple Weather Clock"; }
 
    private:
-    String _timeCache;
+    String _hourCache;
+    String _minuteCache;
+    String _ampmCache;
     String _tempCache;
+    bool _lastColonVisible = true;
+    bool _colonPainted = false;
 };
 
 #endif  // SCREENS_WEATHERSCREENS_H

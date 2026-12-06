@@ -276,7 +276,7 @@ paths:
               required:
                 - "rotation"
               example:
-                rotation: 4
+                rotation: 0
         required: true
   /api/v1/reboot:
     post:
@@ -318,6 +318,12 @@ paths:
             application/json:
               schema:
                 type: "object"
+        500:
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: "object"
       tags:
         - "OTA"
       security:
@@ -342,6 +348,12 @@ paths:
               schema:
                 type: "object"
         401:
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: "object"
+        500:
           description: ""
           content:
             application/json:
@@ -405,175 +417,6 @@ paths:
         - 
           basicAuth: []
       description: "Cancel OTA. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
-  /api/v1/gif:
-    post:
-      summary: "Upload a GIF"
-      operationId: "op_v1_post_api_v1_gif"
-      responses:
-        200:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        401:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-      tags:
-        - "GIF"
-      security:
-        - 
-          basicAuth: []
-      description: "Upload a GIF. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
-      requestBody:
-        content:
-          multipart/form-data:
-            schema:
-              type: "object"
-        required: true
-    delete:
-      summary: "Delete a GIF by name"
-      operationId: "op_v1_delete_api_v1_gif"
-      responses:
-        200:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        400:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        401:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        404:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-      tags:
-        - "GIF"
-      security:
-        - 
-          basicAuth: []
-      description: "Delete a GIF by name. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: "object"
-              properties:
-                name:
-                  type: "string"
-              required:
-                - "name"
-              example:
-                name: "animation.gif"
-        required: true
-    get:
-      summary: "List GIFs"
-      operationId: "op_v1_get_api_v1_gif"
-      responses:
-        200:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        401:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-      tags:
-        - "GIF"
-      security:
-        - 
-          basicAuth: []
-      description: "List GIFs. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
-  /api/v1/gif/play:
-    post:
-      summary: "Play a GIF by name"
-      operationId: "op_v1_post_api_v1_gif_play"
-      responses:
-        200:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        400:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        401:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        404:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-      tags:
-        - "GIF"
-      security:
-        - 
-          basicAuth: []
-      description: "Play a GIF by name. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: "object"
-              properties:
-                name:
-                  type: "string"
-              required:
-                - "name"
-              example:
-                name: "animation.gif"
-        required: true
-  /api/v1/gif/stop:
-    post:
-      summary: "Stop GIF playback"
-      operationId: "op_v1_post_api_v1_gif_stop"
-      responses:
-        200:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-        401:
-          description: ""
-          content:
-            application/json:
-              schema:
-                type: "object"
-      tags:
-        - "GIF"
-      security:
-        - 
-          basicAuth: []
-      description: "Stop GIF playback. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
   /api/v1/files:
     get:
       summary: "List media files"
@@ -682,6 +525,41 @@ paths:
               required:
                 - "name"
         required: true
+  /api/v1/files/raw:
+    get:
+      summary: "Stream a media file for preview"
+      operationId: "op_v1_get_api_v1_files_raw"
+      responses:
+        200:
+          description: ""
+          content:
+            image/jpeg:
+              schema:
+                type: "object"
+        400:
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: "object"
+        401:
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: "object"
+        404:
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: "object"
+      tags:
+        - "Files"
+      security:
+        - 
+          basicAuth: []
+      description: "Stream a media file for preview. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
   /api/v1/files/set:
     post:
       summary: "Select the active file"
@@ -1168,9 +1046,6 @@ tags:
   - 
     name: "Files"
     description: "API Files endpoints"
-  - 
-    name: "GIF"
-    description: "API GIF endpoints"
   - 
     name: "NTP"
     description: "API NTP endpoints"

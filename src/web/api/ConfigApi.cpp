@@ -22,8 +22,10 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <ESP8266WiFi.h>
 #include <LittleFS.h>
 #include <Logger.h>
+#include <algorithm>
 #include <cstring>
 
 #include "web/Api.h"
@@ -52,6 +54,14 @@ constexpr const char* TAG = "API";
 constexpr int REBOOT_DELAY_MS = 1000;
 constexpr uint8_t MAX_ROTATION = 7;
 constexpr uint8_t MAX_PERCENT = 100;
+constexpr uint16_t WEATHER_INTERVAL_MIN = 1;
+constexpr uint16_t WEATHER_INTERVAL_MAX = 1440;
+constexpr uint16_t PICTURE_INTERVAL_MIN = 1;
+constexpr uint16_t PICTURE_INTERVAL_MAX = 3600;
+constexpr uint16_t SWITCH_INTERVAL_MIN = 3;
+constexpr uint16_t SWITCH_INTERVAL_MAX = 3600;
+constexpr uint8_t FONT_MAX = 1;
+constexpr uint8_t THEME_MASK_ALL = 0x7F;
 
 /**
  * @brief Persist settings and report failure to the client
@@ -112,24 +122,51 @@ void weatherConfigSet(Webserver* webserver) {
     }
 
     WeatherSettings& cfg = configManager.settings.weather;
+    const std::string prevCity = configManager.settings.city;
+    const std::string prevKey = cfg.api_key;
+    const std::string prevForecastKey = cfg.forecast_key;
 
     assignString(doc, "city", configManager.settings.city);
-    assignString(doc, "wind", cfg.wind);
-    assignString(doc, "temp", cfg.temp);
-    assignString(doc, "pressure", cfg.pressure);
     assignString(doc, "api_key", cfg.api_key);
     assignString(doc, "forecast_key", cfg.forecast_key);
 
+    if (doc["wind"].is<const char*>()) {
+        const char* windUnit = doc["wind"].as<const char*>();
+        if (windUnit != nullptr &&
+            (strcmp(windUnit, "ms") == 0 || strcmp(windUnit, "kmh") == 0 || strcmp(windUnit, "mph") == 0)) {
+            cfg.wind = windUnit;
+        }
+    }
+    if (doc["temp"].is<const char*>()) {
+        const char* tempUnit = doc["temp"].as<const char*>();
+        if (tempUnit != nullptr && (strcmp(tempUnit, "c") == 0 || strcmp(tempUnit, "f") == 0)) {
+            cfg.temp = tempUnit;
+        }
+    }
+    if (doc["pressure"].is<const char*>()) {
+        const char* pressureUnit = doc["pressure"].as<const char*>();
+        if (pressureUnit != nullptr &&
+            (strcmp(pressureUnit, "hpa") == 0 || strcmp(pressureUnit, "inhg") == 0 || strcmp(pressureUnit, "mmhg") == 0)) {
+            cfg.pressure = pressureUnit;
+        }
+    }
     if (doc["interval_min"].is<uint16_t>()) {
-        cfg.interval_min = doc["interval_min"].as<uint16_t>();
+        cfg.interval_min =
+            std::min(WEATHER_INTERVAL_MAX, std::max(WEATHER_INTERVAL_MIN, doc["interval_min"].as<uint16_t>()));
     }
 
     if (!persist(webserver)) {
         return;
     }
 
-    // Apply straight away so the user sees the effect without a reboot.
-    WeatherClient::refreshNow();
+    // Only hit the network when location or API keys changed; unit/interval
+    // edits repaint instantly without blocking the HTTP response.
+    const bool sourceChanged = (configManager.settings.city != prevCity) || (cfg.api_key != prevKey) ||
+                               (cfg.forecast_key != prevForecastKey);
+    if (sourceChanged) {
+        WeatherClient::invalidateForecast();
+        WeatherClient::refreshNow();
+    }
     ScreenManager::settingsChanged();
 
     sendStatus(webserver, HTTP_CODE_OK, "ok", "Weather settings saved");
@@ -228,7 +265,13 @@ void timeConfigSet(Webserver* webserver) {
         cfg.tz_mode = mode;
     }
 
-    assignString(doc, "date_format", cfg.date_format);
+    if (doc["date_format"].is<const char*>()) {
+        const char* fmt = doc["date_format"].as<const char*>();
+        if (fmt != nullptr &&
+            (strcmp(fmt, "DD/MM/YYYY") == 0 || strcmp(fmt, "MM/DD/YYYY") == 0 || strcmp(fmt, "YYYY-MM-DD") == 0)) {
+            cfg.date_format = fmt;
+        }
+    }
 
     if (doc["utc_offset_min"].is<int16_t>()) {
         const int16_t offset = doc["utc_offset_min"].as<int16_t>();
@@ -254,7 +297,7 @@ void timeConfigSet(Webserver* webserver) {
         cfg.colon_blink = doc["colon_blink"].as<bool>();
     }
     if (doc["font"].is<uint8_t>()) {
-        cfg.font = doc["font"].as<uint8_t>();
+        cfg.font = std::min(FONT_MAX, doc["font"].as<uint8_t>());
     }
     if (doc["ntp_server"].is<const char*>()) {
         configManager.setNtpServer(doc["ntp_server"].as<const char*>());
@@ -306,7 +349,7 @@ void picturesConfigSet(Webserver* webserver) {
         cfg.shuffle = doc["shuffle"].as<bool>();
     }
     if (doc["interval_s"].is<uint16_t>()) {
-        cfg.interval_s = doc["interval_s"].as<uint16_t>();
+        cfg.interval_s = std::min(PICTURE_INTERVAL_MAX, std::max(PICTURE_INTERVAL_MIN, doc["interval_s"].as<uint16_t>()));
     }
     assignString(doc, "current", cfg.current);
 
@@ -362,6 +405,7 @@ void displayConfigSet(Webserver* webserver) {
 
     DisplaySettings& cfg = configManager.settings.display;
     bool rotationChanged = false;
+    bool themeChanged = false;
 
     if (doc["theme"].is<uint8_t>()) {
         const uint8_t theme = doc["theme"].as<uint8_t>();
@@ -370,15 +414,17 @@ void displayConfigSet(Webserver* webserver) {
             return;
         }
         cfg.theme = theme;
+        themeChanged = true;
     }
     if (doc["auto_switch"].is<bool>()) {
         cfg.auto_switch = doc["auto_switch"].as<bool>();
     }
     if (doc["auto_switch_interval_s"].is<uint16_t>()) {
-        cfg.auto_switch_interval_s = doc["auto_switch_interval_s"].as<uint16_t>();
+        cfg.auto_switch_interval_s =
+            std::min(SWITCH_INTERVAL_MAX, std::max(SWITCH_INTERVAL_MIN, doc["auto_switch_interval_s"].as<uint16_t>()));
     }
     if (doc["auto_switch_mask"].is<uint8_t>()) {
-        cfg.auto_switch_mask = doc["auto_switch_mask"].as<uint8_t>();
+        cfg.auto_switch_mask = static_cast<uint8_t>(doc["auto_switch_mask"].as<uint8_t>() & THEME_MASK_ALL);
     }
     if (doc["brightness"].is<uint8_t>()) {
         const uint8_t brightness = doc["brightness"].as<uint8_t>();
@@ -421,13 +467,19 @@ void displayConfigSet(Webserver* webserver) {
 
     Backlight::configureNightMode(cfg.night_mode, cfg.night_start, cfg.night_end, cfg.night_brightness);
     Backlight::setDayBrightness(cfg.brightness);
+    Backlight::applySchedule(TimeService::now().minutesOfDay);
 
     if (rotationChanged) {
         DisplayManager::getGfx()->setRotation(configManager.getLCDRotationSafe());
     }
 
-    ScreenManager::showTheme(cfg.theme);
-    ScreenManager::settingsChanged();
+    // Avoid double-redrawing: switch theme only when requested, otherwise
+    // repaint only if rotation changed.
+    if (themeChanged && cfg.theme != ScreenManager::activeTheme()) {
+        ScreenManager::showTheme(cfg.theme);
+    } else if (rotationChanged) {
+        ScreenManager::settingsChanged();
+    }
 
     sendStatus(webserver, HTTP_CODE_OK, "ok", "Display settings saved");
 }
@@ -511,23 +563,31 @@ void systemInfoGet(Webserver* webserver) {
         return;
     }
 
+    size_t fsTotal = 0;
+    size_t fsUsed = 0;
+    size_t fsFree = 0;
+    FileStore::space(fsTotal, fsUsed, fsFree);
+
     JsonDocument doc;
     doc["model"] = "SmallTV-Ultra";
     doc["firmware"] = "GeekMagicO";
     doc["version"] = PROJECT_VER_STR;
     doc["free_heap"] = EspClass::getFreeHeap();
+    doc["max_free_block"] = EspClass::getMaxFreeBlockSize();
     doc["chip_id"] = EspClass::getChipId();
     doc["uptime_s"] = millis() / 1000UL;
-    doc["fs_total"] = FileStore::totalBytes();
-    doc["fs_used"] = FileStore::usedBytes();
-    doc["fs_free"] = FileStore::freeBytes();
+    doc["fs_total"] = fsTotal;
+    doc["fs_used"] = fsUsed;
+    doc["fs_free"] = fsFree;
     doc["theme"] = ScreenManager::activeTheme();
     doc["theme_name"] = ScreenManager::activeThemeName();
 
     if (wifiManager != nullptr) {
+        const bool connected = WiFiManager::isConnected();
         doc["ip"] = wifiManager->getIP().toString();
         doc["ap_mode"] = wifiManager->isApMode();
-        doc["ssid"] = WiFiManager::isConnected() ? WiFiManager::getConnectedSSID() : "";
+        doc["ssid"] = connected ? WiFiManager::getConnectedSSID() : "";
+        doc["rssi"] = connected ? static_cast<int>(WiFi.RSSI()) : 0;
     }
 
     sendJson(webserver, HTTP_CODE_OK, doc);

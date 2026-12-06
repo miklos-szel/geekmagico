@@ -31,8 +31,11 @@
 namespace {
 
 constexpr const char* TAG = "Jpeg";
+constexpr uint8_t YIELD_BLOCK_MASK = 0x0F;
+constexpr uint8_t MAX_JPG_SCALE = 8;
 
 bool decoderReady = false;
+uint16_t blockCounter = 0;
 
 /**
  * @brief TJpg_Decoder block callback, pushing one MCU block to the panel
@@ -52,9 +55,13 @@ auto jpegBlock(int16_t xPos, int16_t yPos, uint16_t width, uint16_t height, uint
 
     gfx->draw16bitRGBBitmap(xPos, yPos, bitmap, static_cast<int16_t>(width), static_cast<int16_t>(height));
 
-    // A full frame takes long enough to matter to the watchdog.
-    EspClass::wdtFeed();
-    yield();
+    // Yield every 16 MCU blocks rather than on every block to keep decode fast
+    // while comfortably feeding the 2s hardware watchdog.
+    blockCounter++;
+    if ((blockCounter & YIELD_BLOCK_MASK) == 0) {
+        EspClass::wdtFeed();
+        yield();
+    }
 
     return true;
 }
@@ -108,15 +115,27 @@ auto Jpeg::drawFile(const String& path, bool centered) -> bool {
 
     int16_t xPos = 0;
     int16_t yPos = 0;
+    uint8_t scale = 1;
 
-    if (centered) {
-        auto* gfx = DisplayManager::getGfx();
-        uint16_t width = 0;
-        uint16_t height = 0;
+    auto* gfx = DisplayManager::getGfx();
+    uint16_t width = 0;
+    uint16_t height = 0;
 
-        if (gfx != nullptr && TJpgDec.getFsJpgSize(&width, &height, path, LittleFS) == JDR_OK) {
-            xPos = static_cast<int16_t>((gfx->width() - static_cast<int16_t>(width)) / 2);
-            yPos = static_cast<int16_t>((gfx->height() - static_cast<int16_t>(height)) / 2);
+    if (gfx != nullptr && TJpgDec.getFsJpgSize(&width, &height, path, LittleFS) == JDR_OK) {
+        const auto panelW = static_cast<uint16_t>(gfx->width());
+        const auto panelH = static_cast<uint16_t>(gfx->height());
+
+        // Auto-downscale oversized JPEGs (1/2/4/8) so directly uploaded photos
+        // fit on the panel instead of cropping to the top-left corner.
+        while (scale < MAX_JPG_SCALE && ((width / scale) > panelW || (height / scale) > panelH)) {
+            scale = static_cast<uint8_t>(scale * 2U);
+        }
+
+        if (centered) {
+            const auto scaledW = static_cast<int16_t>(width / scale);
+            const auto scaledH = static_cast<int16_t>(height / scale);
+            xPos = static_cast<int16_t>((gfx->width() - scaledW) / 2);
+            yPos = static_cast<int16_t>((gfx->height() - scaledH) / 2);
 
             if (xPos < 0) {
                 xPos = 0;
@@ -127,7 +146,11 @@ auto Jpeg::drawFile(const String& path, bool centered) -> bool {
         }
     }
 
+    TJpgDec.setJpgScale(scale);
+    blockCounter = 0;
+
     const JRESULT result = TJpgDec.drawFsJpg(xPos, yPos, path, LittleFS);
+    EspClass::wdtFeed();
 
     if (result != JDR_OK) {
         Logger::error((String("JPEG decode failed (") + String(static_cast<int>(result)) + "): " + path).c_str(), TAG);

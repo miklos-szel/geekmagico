@@ -38,10 +38,10 @@ class Gif {
     auto begin() -> bool;
     auto playOne(const String& path) -> bool;
     auto update() -> void;
-    auto playAllFromLittleFS() -> bool;
     auto stop() -> void;
     auto isPlaying() const -> bool;
     auto setLoopEnabled(bool enabled) -> void;
+    static auto hasEnoughHeap() -> bool;
 
     // Reset drawing to the whole panel: centred on it and clipped to it.
     auto clearPlacement() -> void;

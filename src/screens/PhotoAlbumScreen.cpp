@@ -27,6 +27,7 @@
 #include "screens/PhotoAlbumScreen.h"
 #include "screens/DrawUtils.h"
 #include "display/DisplayManager.h"
+#include "display/Gif.h"
 #include "display/Jpeg.h"
 #include "config/ConfigManager.h"
 #include "storage/FileStore.h"
@@ -61,6 +62,12 @@ auto greatestCommonDivisor(uint16_t lhs, uint16_t rhs) -> uint16_t {
 
     return lhs;
 }
+void drawEmptyAlbum() {
+    DisplayManager::getGfx()->fillScreen(BG_COLOR);
+    DrawUtils::drawText(PANEL_CENTER, EMPTY_TITLE_Y, "No pictures yet", 2, LCD_WHITE, BG_COLOR, ALIGN_CENTER);
+    DrawUtils::drawText(PANEL_CENTER, EMPTY_HINT_Y, "Upload some on the", 1, MUTED, BG_COLOR, ALIGN_CENTER);
+    DrawUtils::drawText(PANEL_CENTER, EMPTY_HINT2_Y, "Pictures page", 1, MUTED, BG_COLOR, ALIGN_CENTER);
+}
 }  // namespace
 
 /**
@@ -86,9 +93,7 @@ void PhotoAlbumScreen::enter() {
     _empty = (total == 0);
 
     if (_empty) {
-        DrawUtils::drawText(PANEL_CENTER, EMPTY_TITLE_Y, "No pictures yet", 2, LCD_WHITE, BG_COLOR, ALIGN_CENTER);
-        DrawUtils::drawText(PANEL_CENTER, EMPTY_HINT_Y, "Upload some on the", 1, MUTED, BG_COLOR, ALIGN_CENTER);
-        DrawUtils::drawText(PANEL_CENTER, EMPTY_HINT2_Y, "Pictures page", 1, MUTED, BG_COLOR, ALIGN_CENTER);
+        drawEmptyAlbum();
 
         return;
     }
@@ -164,7 +169,12 @@ void PhotoAlbumScreen::tick() {
 auto PhotoAlbumScreen::advance() -> bool {
     const uint16_t total = PhotoAlbumScreen::imageCount();
     if (total == 0) {
+        if (_gifPlaying) {
+            DisplayManager::stopGifQuiet();
+            _gifPlaying = false;
+        }
         _empty = true;
+        drawEmptyAlbum();
         return false;
     }
 
@@ -230,6 +240,7 @@ void PhotoAlbumScreen::showCurrent() {
     String name;
     if (!FileStore::nameAt(FileStore::IMAGE_DIR, _index, name)) {
         _empty = true;
+        drawEmptyAlbum();
         return;
     }
 
@@ -249,11 +260,13 @@ void PhotoAlbumScreen::showCurrent() {
     }
 
     // Anything else in the album is a GIF; hand it to the animator full screen.
+    const bool hadHeap = Gif::hasEnoughHeap();
     _gifPlaying = DisplayManager::playGifFullScreen(path);
 
     if (!_gifPlaying) {
         DisplayManager::getGfx()->fillScreen(BG_COLOR);
-        DrawUtils::drawText(PANEL_CENTER, ERROR_TEXT_Y, "Bad image", 2, MUTED, BG_COLOR, ALIGN_CENTER);
+        DrawUtils::drawText(PANEL_CENTER, ERROR_TEXT_Y, hadHeap ? "Bad image" : "Low RAM for GIF", 2, MUTED, BG_COLOR,
+                            ALIGN_CENTER);
 
         Logger::warn((String("Failed to play ") + path).c_str(), TAG);
     }
