@@ -1,13 +1,12 @@
 /**
- * Shared media manager used by both the Pictures and Weather pages.
+ * Media manager for the Pictures page.
  *
- * Folder upload is strictly sequential: ESP8266WebServer can only handle one
- * multipart request at a time, and one-at-a-time also keeps device RAM flat.
+ * Uploads run sequentially (ESP8266WebServer handles one multipart at a time),
+ * and JPEGs can optionally be center-cropped & resized to 240x240 client-side
+ * in an HTML5 canvas before upload so phone photos work with zero CLI tools.
  */
-// LittleFS on the ESP8266 is built with LFS_NAME_MAX = 32 and refuses to
-// create anything longer, so names are shortened here rather than letting the
-// upload fail on the device.
 const MAX_NAME_LEN = 31;
+const PANEL_SIZE = 240;
 
 function shortenName(name) {
   if (name.length <= MAX_NAME_LEN) return name;
@@ -16,8 +15,6 @@ function shortenName(name) {
   const ext = dot > 0 ? name.slice(dot).toLowerCase() : "";
   const stem = dot > 0 ? name.slice(0, dot) : name;
 
-  // Short deterministic tag so two long names that share a prefix cannot
-  // collapse onto the same short name.
   let hash = 0;
   for (let i = 0; i < name.length; i++) {
     hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
@@ -28,22 +25,81 @@ function shortenName(name) {
   return stem.slice(0, Math.max(1, room)) + tag + ext;
 }
 
+/** Resize & center-crop a JPEG to 240x240 in-browser; returns original Blob on fallback. */
+function resizeJpegToPanel(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      if (img.width <= PANEL_SIZE && img.height <= PANEL_SIZE) {
+        resolve(file);
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = PANEL_SIZE;
+      canvas.height = PANEL_SIZE;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+      const side = Math.min(img.width, img.height);
+      const sx = Math.floor((img.width - side) / 2);
+      const sy = Math.floor((img.height - side) / 2);
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, PANEL_SIZE, PANEL_SIZE);
+      canvas.toBlob(
+        (blob) => resolve(blob || file),
+        "image/jpeg",
+        0.85,
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+    img.src = url;
+  });
+}
+
 function fileManager(dir) {
   return {
-    dir: dir,
+    dir,
     files: [],
+    current: "",
     loaded: false,
     freeBytes: 0,
     totalBytes: 0,
     usedBytes: 0,
     uploading: false,
     cancelRequested: false,
+    autoResize: true,
+    dragOver: false,
     queue: [],
     status: "",
+    statusOk: true,
+    checked: {},
+    deletingBulk: false,
+    previewName: "",
+    previewUrl: "",
     humanFileSize,
 
     get freeHR() {
       return humanFileSize(this.freeBytes);
+    },
+
+    get usedHR() {
+      return humanFileSize(this.usedBytes);
+    },
+
+    get totalHR() {
+      return humanFileSize(this.totalBytes);
+    },
+
+    get usedPct() {
+      return this.totalBytes > 0
+        ? Math.min(100, Math.round((this.usedBytes / this.totalBytes) * 100))
+        : 0;
     },
 
     async init() {
@@ -56,16 +112,16 @@ function fileManager(dir) {
         const res = await apiFetch(`/api/v1/files?dir=${this.dir}`);
         const data = await res.json();
         this.files = data.files || [];
+        this.current = data.current || "";
         this.freeBytes = data.freeBytes || 0;
         this.totalBytes = data.totalBytes || 0;
         this.usedBytes = data.usedBytes || 0;
       } catch (e) {
         this.files = [];
+        this.statusOk = false;
         this.status = "Could not read file list: " + e;
       }
 
-      // Drop selections for files that no longer exist (deleted elsewhere,
-      // or just deleted by us) so a stale checkbox can't linger checked.
       const present = new Set(this.files.map((f) => f.name));
       for (const name of Object.keys(this.checked)) {
         if (!present.has(name)) delete this.checked[name];
@@ -74,9 +130,8 @@ function fileManager(dir) {
       this.loaded = true;
     },
 
-    /** Accept both a plain multi-select and a directory picker. */
-    onPick(event) {
-      const picked = Array.from(event.target.files || []);
+    enqueueFiles(fileList) {
+      const picked = Array.from(fileList || []);
       const accepted = picked.filter((f) => /\.(jpe?g|gif)$/i.test(f.name));
       const skipped = picked.length - accepted.length;
 
@@ -93,15 +148,27 @@ function fileManager(dir) {
         };
       });
 
+      this.statusOk = accepted.length > 0;
       this.status =
         `${accepted.length} file(s) ready` +
         (skipped > 0 ? ` — ${skipped} skipped (not JPG/GIF)` : "") +
-        (renamed > 0 ? ` — ${renamed} renamed to fit the ${MAX_NAME_LEN}-char limit` : "");
+        (renamed > 0 ? ` — ${renamed} renamed to fit ${MAX_NAME_LEN} chars` : "");
+    },
+
+    onPick(event) {
+      this.enqueueFiles(event.target.files);
+      event.target.value = "";
+    },
+
+    onDrop(event) {
+      this.dragOver = false;
+      this.enqueueFiles(event.dataTransfer && event.dataTransfer.files);
     },
 
     async uploadAll() {
       if (this.queue.length === 0) {
-        this.status = "Choose files or a folder first";
+        this.statusOk = false;
+        this.status = "Choose or drop files first";
         return;
       }
 
@@ -117,19 +184,26 @@ function fileManager(dir) {
           continue;
         }
 
-        // Stop early rather than filling the volume and failing mid-write.
-        if (item.size > this.freeBytes) {
+        let blobToSend = item.file;
+        const isJpeg = /\.jpe?g$/i.test(item.name);
+        if (this.autoResize && isJpeg) {
+          item.state = "resizing…";
+          blobToSend = await resizeJpegToPanel(item.file);
+        }
+
+        if (blobToSend.size > this.freeBytes) {
           item.state = "no space";
           failed++;
+          this.statusOk = false;
           this.status = "Out of space on the device — stopping";
           break;
         }
 
-        item.state = "uploading";
+        item.state = "uploading…";
 
         try {
           const form = new FormData();
-          form.append("upload", item.file, item.name);
+          form.append("upload", blobToSend, item.name);
 
           const res = await apiFetch(`/api/v1/files?dir=${this.dir}`, {
             method: "POST",
@@ -154,6 +228,7 @@ function fileManager(dir) {
       }
 
       this.uploading = false;
+      this.statusOk = failed === 0;
       this.status = `Uploaded ${done}, failed ${failed}`;
       await this.refresh();
     },
@@ -167,11 +242,6 @@ function fileManager(dir) {
       this.queue = [];
       this.status = "";
     },
-
-    // name -> bool. A plain reactive object, so a checkbox can bind straight
-    // to checked[name] without hunting through an array on every render.
-    checked: {},
-    deletingBulk: false,
 
     get selectedNames() {
       return Object.keys(this.checked).filter((name) => this.checked[name]);
@@ -188,7 +258,16 @@ function fileManager(dir) {
       for (const f of this.files) this.checked[f.name] = value;
     },
 
-    /** Single delete, no confirmation — the caller decides when to ask. */
+    openPreview(name) {
+      this.previewName = name;
+      this.previewUrl = `/api/v1/files/raw?dir=${encodeURIComponent(this.dir)}&name=${encodeURIComponent(name)}`;
+    },
+
+    closePreview() {
+      this.previewName = "";
+      this.previewUrl = "";
+    },
+
     async deleteOne(name) {
       const res = await apiFetch(`/api/v1/files?dir=${this.dir}`, {
         method: "DELETE",
@@ -204,8 +283,10 @@ function fileManager(dir) {
 
       try {
         const r = await this.deleteOne(name);
+        this.statusOk = r.ok;
         this.status = r.message || (r.ok ? "Deleted" : "Delete failed");
       } catch (e) {
+        this.statusOk = false;
         this.status = "Delete failed: " + e;
       }
 
@@ -213,11 +294,6 @@ function fileManager(dir) {
       await this.refresh();
     },
 
-    /**
-     * Delete every checked file (or, with none checked, every file — the
-     * "delete all" case). Sequential, same as upload: the device only wants
-     * one request at a time, and it keeps the status line meaningful.
-     */
     async removeSelected() {
       const names =
         this.selectedNames.length > 0
@@ -225,6 +301,7 @@ function fileManager(dir) {
           : this.files.map((f) => f.name);
 
       if (names.length === 0) {
+        this.statusOk = false;
         this.status = "Nothing to delete";
         return;
       }
@@ -252,6 +329,7 @@ function fileManager(dir) {
 
       this.checked = {};
       this.deletingBulk = false;
+      this.statusOk = failed === 0;
       this.status = `Deleted ${done}, failed ${failed}`;
       await this.refresh();
     },
@@ -264,9 +342,12 @@ function fileManager(dir) {
           body: JSON.stringify({ name }),
         });
         const data = await res.json().catch(() => ({}));
-        this.status = data.message || (res.ok ? "Selected" : "Failed");
+        this.statusOk = res.ok;
+        this.status = data.message || (res.ok ? "Pinned " + name : "Failed");
+        if (res.ok) this.current = name;
         return res.ok;
       } catch (e) {
+        this.statusOk = false;
         this.status = "Failed: " + e;
         return false;
       }

@@ -3,138 +3,206 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Weather</title>
+    <title>Weather — GeekMagicO</title>
     <link rel="stylesheet" href="./css/pico.min.css" />
     <link rel="stylesheet" href="./css/style.css" />
-    <script src="./js/alpinejs.min.js" defer></script>
     <script src="./js/utils.js"></script>
+    <script src="./js/alpinejs.min.js" defer></script>
     <script src="./js/themeSwitcher.js"></script>
-    <script src="./js/fileManager.js"></script>
     <script src="./js/pageHandlers.js"></script>
-    <script src="./js/otaUploadHandler.js"></script>
     <script src="./js/main.js"></script>
   </head>
   <body>
     <div id="nav-placeholder" data-page="weather"></div>
     <main class="container">
       <section x-data="weatherPage()" x-init="init()">
-        <div class="gm-section">
-          <h2>1. Set City Location</h2>
-          <div class="gm-row">
-            <label for="wcity">Input your city location:</label>
-            <input id="wcity" type="text" x-model="cfg.city" />
+        <div class="gm-section" x-show="current">
+          <div class="gm-section-head">
+            <h2>Current Weather</h2>
+            <div class="gm-actions" style="margin-top: 0">
+              <span
+                class="gm-badge"
+                :class="current && current.valid ? 'is-ok' : 'is-warn'"
+                x-text="current ? ((current.provider || 'none') + ' · ' + (current.status || 'unknown')) : '—'"
+              ></span>
+              <button
+                class="secondary"
+                @click="forceRefresh()"
+                x-bind:disabled="refreshing"
+              >
+                <span x-show="!refreshing">Refresh now</span>
+                <span x-show="refreshing">Refreshing…</span>
+              </button>
+            </div>
           </div>
-          <p class="gm-hint">
-            City name, or a numeric OpenWeatherMap city ID when several cities
-            share a name.
-          </p>
-          <button class="gm-save" @click="saveCity()">Save</button>
-          <p class="gm-status" x-text="cityStatus"></p>
+
+          <template x-if="current && current.valid">
+            <div class="gm-stats">
+              <div class="gm-stat">
+                <span class="gm-stat-label">Temperature</span>
+                <span
+                  class="gm-stat-value"
+                  x-text="Math.round(current.temp) + '°' + current.temp_unit"
+                ></span>
+              </div>
+              <div class="gm-stat">
+                <span class="gm-stat-label">Condition</span>
+                <span class="gm-stat-value" x-text="current.condition"></span>
+              </div>
+              <div class="gm-stat">
+                <span class="gm-stat-label">Humidity</span>
+                <span class="gm-stat-value" x-text="current.humidity + '%'"></span>
+              </div>
+              <div class="gm-stat">
+                <span class="gm-stat-label">Wind</span>
+                <span
+                  class="gm-stat-value"
+                  x-text="current.wind.toFixed(1) + ' ' + current.wind_unit"
+                ></span>
+              </div>
+              <div class="gm-stat">
+                <span class="gm-stat-label">Pressure</span>
+                <span
+                  class="gm-stat-value"
+                  x-text="(current.pressure_unit === 'inHg' ? current.pressure.toFixed(2) : Math.round(current.pressure)) + ' ' + current.pressure_unit"
+                ></span>
+              </div>
+            </div>
+          </template>
+          <p class="gm-status" :class="refreshOk ? 'is-ok' : 'is-err'" x-text="refreshStatus"></p>
         </div>
 
         <div class="gm-section">
-          <h2>2. Unit format</h2>
+          <h2>1. City Location</h2>
           <div class="gm-row">
-            <label for="wind">Wind Speed:</label>
-            <select id="wind" x-model="cfg.wind">
-              <option value="ms">m/s</option>
-              <option value="kmh">km/h</option>
-              <option value="mph">mph</option>
-            </select>
-            <label for="temp" style="min-width: auto">Temperature:</label>
-            <select id="temp" x-model="cfg.temp">
-              <option value="c">°C</option>
-              <option value="f">°F</option>
-            </select>
-            <label for="press" style="min-width: auto">Pressure:</label>
-            <select id="press" x-model="cfg.pressure">
-              <option value="hpa">hPa</option>
-              <option value="inhg">inHg</option>
-              <option value="mmhg">mmHg</option>
-            </select>
-          </div>
-          <button class="gm-save" @click="saveUnits()">Save</button>
-          <p class="gm-status" x-text="unitStatus"></p>
-        </div>
-
-        <div class="gm-section">
-          <h2>3. Weather Update Interval</h2>
-          <p class="gm-hint">
-            Without an API key the device uses a keyless service and the
-            interval is floored at 30 minutes to stay a good citizen. With your
-            own key you can refresh far more often.
-          </p>
-          <div class="gm-row">
-            <label for="interval">Interval:</label>
+            <label for="wcity">City or OWM ID</label>
             <input
-              id="interval"
-              type="number"
-              min="1"
-              max="1440"
-              x-model="cfg.interval_min"
+              id="wcity"
+              type="text"
+              x-model="cfg.city"
+              placeholder="e.g. Vienna"
+              @keydown.enter.prevent="saveCity()"
             />
+          </div>
+          <p class="gm-warn" x-show="numericCityKeyless">
+            Numeric city IDs only work with an OpenWeatherMap API key. Enter a city name for keyless mode.
+          </p>
+          <p class="gm-hint">
+            City name (including UTF-8 characters), or a numeric OpenWeatherMap city ID when using an API key.
+          </p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveCity()">Save</button>
+          </div>
+          <p class="gm-status" :class="cityOk ? 'is-ok' : 'is-err'" x-text="cityStatus"></p>
+        </div>
+
+        <div class="gm-section">
+          <h2>2. Display Units</h2>
+          <div class="gm-grid-3" style="margin-bottom: 0.75rem">
+            <div class="gm-field">
+              <label for="temp">Temperature</label>
+              <select id="temp" x-model="cfg.temp">
+                <option value="c">°C (Celsius)</option>
+                <option value="f">°F (Fahrenheit)</option>
+              </select>
+            </div>
+            <div class="gm-field">
+              <label for="wind">Wind Speed</label>
+              <select id="wind" x-model="cfg.wind">
+                <option value="kmh">km/h</option>
+                <option value="ms">m/s</option>
+                <option value="mph">mph</option>
+              </select>
+            </div>
+            <div class="gm-field">
+              <label for="press">Pressure</label>
+              <select id="press" x-model="cfg.pressure">
+                <option value="hpa">hPa</option>
+                <option value="inhg">inHg</option>
+                <option value="mmhg">mmHg</option>
+              </select>
+            </div>
+          </div>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveUnits()">Save</button>
+          </div>
+          <p class="gm-status" :class="unitOk ? 'is-ok' : 'is-err'" x-text="unitStatus"></p>
+        </div>
+
+        <div class="gm-section">
+          <h2>3. Update Interval</h2>
+          <p class="gm-hint">
+            Without an API key, the keyless provider is floored at 30 minutes to stay polite to the upstream service.
+          </p>
+          <div class="gm-row">
+            <label for="interval">Interval</label>
+            <input id="interval" type="number" min="1" max="1440" x-model="cfg.interval_min" />
             <span>minutes</span>
           </div>
-          <button class="gm-save" @click="saveInterval()">Save</button>
-          <p class="gm-status" x-text="intervalStatus"></p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveInterval()">Save</button>
+          </div>
+          <p class="gm-status" :class="intervalOk ? 'is-ok' : 'is-err'" x-text="intervalStatus"></p>
         </div>
 
         <div class="gm-section">
-          <h2>4. Weather API key [Recommended]</h2>
+          <div class="gm-section-head">
+            <h2>4. OpenWeatherMap API Key</h2>
+            <span
+              class="gm-badge"
+              :class="apiKeySet ? 'is-ok' : ''"
+              x-text="apiKeySet ? 'Key configured' : 'Keyless mode'"
+            ></span>
+          </div>
           <p class="gm-hint">
-            Optional. The device works without a key. Setting your own
+            Optional. An
             <a href="https://openweathermap.org/api" target="_blank" rel="noopener">OpenWeatherMap key</a>
-            gives faster, more reliable updates and enables automatic timezone
-            detection. A new key can take 1-2 hours to activate.
+            enables faster updates, city-based timezone resolution, and numeric city IDs.
           </p>
           <div class="gm-row">
-            <label for="apikey">API key:</label>
+            <label for="apikey">API Key</label>
             <input
               id="apikey"
               type="password"
               x-model="apiKey"
               autocomplete="off"
-              :placeholder="apiKeySet ? '•••••••• (set)' : 'not set'"
+              :placeholder="apiKeySet ? '•••••••• (saved)' : 'Enter API key'"
             />
           </div>
-          <button class="gm-save" @click="saveKey()">Save</button>
-          <p class="gm-status" x-text="keyStatus"></p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveKey()">Save Key</button>
+            <button class="contrast" x-show="apiKeySet" @click="clearKey()">Clear Key</button>
+          </div>
+          <p class="gm-status" :class="keyOk ? 'is-ok' : 'is-err'" x-text="keyStatus"></p>
         </div>
 
         <div class="gm-section">
-          <h2>5. Weather Forecast API key</h2>
+          <div class="gm-section-head">
+            <h2>5. Forecast API Key (Optional)</h2>
+            <span
+              class="gm-badge"
+              :class="forecastKeySet ? 'is-ok' : ''"
+              x-text="forecastKeySet ? 'Separate key set' : 'Uses main key'"
+            ></span>
+          </div>
           <p class="gm-hint">
-            Optional, only if you want the forecast to use a different key from
-            the one above.
+            Only needed if you want forecast requests to use a different key from the one above.
           </p>
           <div class="gm-row">
-            <label for="fkey">Forecast key:</label>
+            <label for="fkey">Forecast Key</label>
             <input
               id="fkey"
               type="password"
               x-model="forecastKey"
               autocomplete="off"
-              :placeholder="forecastKeySet ? '•••••••• (set)' : 'not set'"
+              :placeholder="forecastKeySet ? '•••••••• (saved)' : 'Optional separate key'"
             />
           </div>
-          <button class="gm-save" @click="saveForecastKey()">Save</button>
-          <p class="gm-status" x-text="forecastKeyStatus"></p>
-        </div>
-
-        <div class="gm-section" x-show="current">
-          <h2>6. Current reading</h2>
-          <p class="gm-hint">
-            Provider: <strong x-text="current && current.provider"></strong> —
-            <span x-text="current && current.status"></span>
-          </p>
-          <template x-if="current && current.valid">
-            <p>
-              <strong x-text="Math.round(current.temp) + current.temp_unit"></strong>
-              <span x-text="' · ' + current.condition"></span>
-              <span x-text="' · ' + current.humidity + '% RH'"></span>
-              <span x-text="' · ' + current.wind.toFixed(1) + ' ' + current.wind_unit"></span>
-            </p>
-          </template>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveForecastKey()">Save Key</button>
+            <button class="contrast" x-show="forecastKeySet" @click="clearForecastKey()">Clear Key</button>
+          </div>
+          <p class="gm-status" :class="forecastKeyOk ? 'is-ok' : 'is-err'" x-text="forecastKeyStatus"></p>
         </div>
       </section>
       <footer id="footer-placeholder"></footer>

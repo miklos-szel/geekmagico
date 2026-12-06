@@ -3,13 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Settings</title>
+    <title>Settings — GeekMagicO</title>
     <link rel="stylesheet" href="./css/pico.min.css" />
     <link rel="stylesheet" href="./css/style.css" />
-    <script src="./js/alpinejs.min.js" defer></script>
     <script src="./js/utils.js"></script>
+    <script src="./js/alpinejs.min.js" defer></script>
     <script src="./js/themeSwitcher.js"></script>
-    <script src="./js/fileManager.js"></script>
     <script src="./js/pageHandlers.js"></script>
     <script src="./js/otaUploadHandler.js"></script>
     <script src="./js/main.js"></script>
@@ -19,20 +18,23 @@
     <main class="container">
       <section x-data="settingsPage()" x-init="init()">
         <div class="gm-section">
-          <h2>1. Choose theme</h2>
+          <div class="gm-section-head">
+            <h2>1. Display Theme</h2>
+            <span class="gm-badge is-accent" x-text="info.theme_name || '—'"></span>
+          </div>
           <p class="gm-hint">
-            Disable Auto switch below if you want to pick a theme manually.
+            Click a theme to activate it immediately. Disable Auto Switch below to hold one theme.
           </p>
           <div class="gm-theme-grid">
             <template x-for="(name, i) in themes" :key="i">
               <button
                 :class="cfg.theme === i ? '' : 'secondary'"
                 @click="pickTheme(i)"
-                x-text="name"
+                x-text="(cfg.theme === i ? '● ' : '') + name"
               ></button>
             </template>
           </div>
-          <p class="gm-status" x-text="themeStatus"></p>
+          <p class="gm-status" :class="themeOk ? 'is-ok' : 'is-err'" x-text="themeStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -46,60 +48,71 @@
             </template>
           </div>
           <div class="gm-row">
-            <label for="asw">Enable:</label>
-            <input id="asw" type="checkbox" x-model="cfg.auto_switch" />
-            <label for="asi" style="min-width: auto">Interval (seconds):</label>
+            <label for="asw" class="gm-inline-label">
+              <input id="asw" type="checkbox" x-model="cfg.auto_switch" />
+              Enable rotation
+            </label>
+            <label for="asi" class="gm-inline-label">Interval (s):</label>
             <input id="asi" type="number" min="3" max="3600" x-model="cfg.auto_switch_interval_s" />
           </div>
-          <p class="gm-hint">
-            Tick at least two themes — with fewer there is nothing to switch
-            between.
-          </p>
-          <button class="gm-save" @click="saveSwitch()">Save</button>
-          <p class="gm-status" x-text="switchStatus"></p>
+          <p class="gm-hint">Tick at least two themes to cycle between them.</p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveSwitch()">Save Rotation</button>
+          </div>
+          <p class="gm-status" :class="switchOk ? 'is-ok' : 'is-err'" x-text="switchStatus"></p>
         </div>
 
         <div class="gm-section">
-          <h2>3. Brightness</h2>
-          <div class="gm-row">
-            <span>0</span>
-            <input type="range" min="0" max="100" x-model="cfg.brightness" style="flex: 1" />
-            <span>100</span>
-            <strong x-text="cfg.brightness"></strong>
+          <div class="gm-section-head">
+            <h2>3. Brightness &amp; Night Mode</h2>
+            <span
+              class="gm-badge"
+              :class="cfg.night_active ? 'is-warn' : 'is-ok'"
+              x-text="cfg.night_active ? 'Night dimming active' : 'Day brightness active'"
+            ></span>
           </div>
-          <button class="gm-save" @click="saveBrightness()">Save</button>
-          <p class="gm-status" x-text="brightnessStatus"></p>
-        </div>
 
-        <div class="gm-section">
-          <h2>4. Night Mode</h2>
           <div class="gm-row">
-            <label for="nm">Enable:</label>
-            <input id="nm" type="checkbox" x-model="cfg.night_mode" />
+            <label for="br">Day Brightness</label>
+            <input id="br" type="range" min="0" max="100" x-model="cfg.brightness" />
+            <strong x-text="cfg.brightness + '%'"></strong>
+            <button class="gm-save" @click="saveBrightness()">Apply</button>
+          </div>
+          <p class="gm-status" :class="brightnessOk ? 'is-ok' : 'is-err'" x-text="brightnessStatus"></p>
+
+          <hr style="margin: 0.9rem 0; border-color: var(--gm-card-border)" />
+
+          <div class="gm-row">
+            <label for="nm">Night Mode</label>
+            <label class="gm-inline-label">
+              <input id="nm" type="checkbox" x-model="cfg.night_mode" />
+              Dim automatically on schedule
+            </label>
           </div>
           <div class="gm-row">
-            <label for="ns">Start Time:</label>
+            <label for="ns">Schedule</label>
             <input id="ns" type="time" x-model="cfg.night_start" />
-            <label for="ne" style="min-width: auto">End Time:</label>
+            <span>to</span>
             <input id="ne" type="time" x-model="cfg.night_end" />
           </div>
           <div class="gm-row">
-            <label for="nb">Brightness at night:</label>
-            <input id="nb" type="range" min="0" max="100" x-model="cfg.night_brightness" style="flex: 1" />
-            <strong x-text="cfg.night_brightness"></strong>
+            <label for="nb">Night Brightness</label>
+            <input id="nb" type="range" min="0" max="100" x-model="cfg.night_brightness" />
+            <strong x-text="cfg.night_brightness + '%'"></strong>
           </div>
           <p class="gm-hint">
-            Windows crossing midnight are fine — 22:00 to 07:00 works as you
-            would expect.
+            Windows crossing midnight (e.g. 22:00 to 07:00) are handled automatically.
           </p>
-          <button class="gm-save" @click="saveNight()">Save</button>
-          <p class="gm-status" x-text="nightStatus"></p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveNight()">Save Night Mode</button>
+          </div>
+          <p class="gm-status" :class="nightOk ? 'is-ok' : 'is-err'" x-text="nightStatus"></p>
         </div>
 
         <div class="gm-section">
-          <h2>5. Screen Rotation</h2>
+          <h2>4. Screen Rotation</h2>
           <div class="gm-row">
-            <label for="rot">Rotation</label>
+            <label for="rot">Orientation</label>
             <select id="rot" x-model.number="cfg.rotation">
               <option value="0">0 — normal (SmallTV Ultra)</option>
               <option value="1">1 — landscape right</option>
@@ -111,72 +124,77 @@
               <option value="7">7 — mirrored landscape left</option>
             </select>
           </div>
-          <button class="gm-save" @click="saveRotation()">Save</button>
-          <p class="gm-status" x-text="rotationStatus"></p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveRotation()">Save Rotation</button>
+          </div>
+          <p class="gm-status" :class="rotationOk ? 'is-ok' : 'is-err'" x-text="rotationStatus"></p>
         </div>
 
         <div class="gm-section">
-          <h2>6. Web security</h2>
-          <p class="gm-hint">
-            Both controls are optional and off by default, matching the stock
-            firmware.
-          </p>
-          <div class="gm-row">
-            <label for="authOn">Require a password:</label>
-            <input id="authOn" type="checkbox" x-model="web.auth_enabled" />
+          <div class="gm-section-head">
+            <h2>5. Web Security</h2>
+            <span
+              class="gm-badge"
+              :class="web.auth_enabled ? 'is-ok' : ''"
+              x-text="web.auth_enabled ? 'Password enabled' : 'Open LAN access'"
+            ></span>
           </div>
           <div class="gm-row">
-            <label for="authUser">Username:</label>
+            <label for="authOn">HTTP Basic Auth</label>
+            <label class="gm-inline-label">
+              <input id="authOn" type="checkbox" x-model="web.auth_enabled" />
+              Require username &amp; password
+            </label>
+          </div>
+          <div class="gm-row">
+            <label for="authUser">Username</label>
             <input id="authUser" type="text" x-model="web.user" autocomplete="off" />
           </div>
           <div class="gm-row">
-            <label for="authPass">Password:</label>
+            <label for="authPass">Password</label>
             <input
               id="authPass"
               type="password"
               x-model="web.password"
               autocomplete="new-password"
-              :placeholder="web.password_set ? '•••••••• (set — leave blank to keep)' : 'not set'"
+              :placeholder="web.password_set ? '•••••••• (leave blank to keep)' : 'Set a password first'"
             />
           </div>
-          <p class="gm-hint">
-            Set a password before enabling the checkbox, otherwise the device
-            refuses the change rather than locking you out.
-          </p>
-
           <div class="gm-row">
-            <label for="life">Web server lifetime:</label>
+            <label for="life">Web Lifetime</label>
             <input id="life" type="number" min="0" max="65535" x-model="web.lifetime_s" />
             <span>seconds (0 = always on)</span>
           </div>
           <p class="gm-warn">
-            With a lifetime set, the web interface shuts down that many seconds
-            after boot and the device serves nothing at all — useful when it
-            lives on a shelf as a photo frame.
-            <strong>Power-cycle the device to get back in.</strong>
-            It is never armed while in setup (AP) mode, and never interrupts an
-            upload or firmware update.
+            When set, the web server shuts down that many seconds after boot.
+            <strong>Power-cycle the device to reopen it.</strong> Never armed in Setup AP mode or mid-upload.
           </p>
           <p class="gm-hint" x-show="web.lifetime_remaining_s > 0">
-            Closing in <span x-text="web.lifetime_remaining_s"></span> s.
+            Web server closing in <strong x-text="web.lifetime_remaining_s + ' s'"></strong>.
           </p>
-          <button class="gm-save" @click="saveWeb()">Save</button>
-          <p class="gm-status" x-text="webStatus"></p>
+          <div class="gm-actions">
+            <button class="gm-save" @click="saveWeb()">Save Security</button>
+          </div>
+          <p class="gm-status" :class="webOk ? 'is-ok' : 'is-err'" x-text="webStatus"></p>
         </div>
 
         <div class="gm-section">
-          <h2>7. Firmware update</h2>
+          <h2>6. Firmware &amp; Filesystem OTA Update</h2>
           <div x-data="otaUploadHandler()">
             <form @submit.prevent="uploadFile">
               <div class="gm-row">
                 <input type="file" x-ref="fileInput" required accept=".bin" />
                 <select x-model="uploadType">
-                  <option value="firmware">Firmware</option>
-                  <option value="fs">LittleFS (web UI)</option>
+                  <option value="firmware">Firmware (firmware.bin)</option>
+                  <option value="fs">Filesystem (littlefs.bin)</option>
                 </select>
                 <button type="submit" class="gm-save" x-bind:disabled="uploading">Upload</button>
               </div>
             </form>
+            <p class="gm-hint">
+              Flashing <code>littlefs.bin</code> replaces web UI, icons, pictures, and <code>config.json</code>;
+              WiFi credentials in EEPROM survive.
+            </p>
             <template x-if="uploading">
               <div>
                 <progress max="100" :value="progress"></progress>
@@ -187,37 +205,56 @@
                 </div>
               </div>
             </template>
-            <p class="gm-status" x-text="uploadMessage"></p>
+            <p class="gm-status" :class="uploadOk ? 'is-ok' : 'is-err'" x-text="uploadMessage"></p>
           </div>
         </div>
 
         <div class="gm-section">
-          <h2>8. Factory Reset &amp; Reboot</h2>
+          <h2>7. System Actions &amp; Device Info</h2>
+          <div class="gm-stats">
+            <div class="gm-stat">
+              <span class="gm-stat-label">Firmware</span>
+              <span class="gm-stat-value" x-text="(info.firmware || 'GeekMagicO') + ' ' + (info.version || '')"></span>
+            </div>
+            <div class="gm-stat">
+              <span class="gm-stat-label">Uptime</span>
+              <span class="gm-stat-value" x-text="formatUptime(info.uptime_s)"></span>
+            </div>
+            <div class="gm-stat">
+              <span class="gm-stat-label">Free Heap</span>
+              <span
+                class="gm-stat-value"
+                x-text="humanFileSize(info.free_heap || 0) + (info.max_free_block ? ' (max ' + humanFileSize(info.max_free_block) + ')' : '')"
+              ></span>
+            </div>
+            <div class="gm-stat">
+              <span class="gm-stat-label">Network</span>
+              <span class="gm-stat-value" x-text="(info.ssid || (info.ap_mode ? 'Setup AP' : '—')) + ' · ' + (info.ip || '—')"></span>
+            </div>
+          </div>
+
+          <div style="margin-bottom: 0.85rem">
+            <div style="display: flex; justify-content: space-between; font-size: 0.82rem">
+              <span>LittleFS: <strong x-text="humanFileSize(info.fs_used || 0)"></strong> / <span x-text="humanFileSize(info.fs_total || 0)"></span></span>
+              <span>Free: <strong x-text="humanFileSize(info.fs_free || 0)"></strong></span>
+            </div>
+            <div class="gm-meter">
+              <div
+                class="gm-meter-fill"
+                :class="storagePct >= 90 ? 'is-full' : (storagePct >= 75 ? 'is-high' : '')"
+                :style="'width:' + storagePct + '%'"
+              ></div>
+            </div>
+          </div>
+
           <p class="gm-hint">
-            Settings are cleared; uploaded pictures are not affected.
+            Factory reset clears settings and credentials; uploaded pictures are kept.
           </p>
           <div class="gm-upload-actions">
-            <button class="contrast" @click="factoryReset()">Reset</button>
             <button class="secondary" @click="reboot()">Reboot</button>
+            <button class="contrast" @click="factoryReset()">Factory Reset</button>
           </div>
-          <p class="gm-status" x-text="resetStatus"></p>
-        </div>
-
-        <div class="gm-section">
-          <h2>9. Device</h2>
-          <p class="gm-hint">
-            Model <span x-text="info.model || '—'"></span> ·
-            <span x-text="info.firmware || 'GeekMagicO'"></span>
-            <span x-text="info.version || ''"></span>
-          </p>
-          <p class="gm-hint">
-            IP <span x-text="info.ip || '—'"></span> ·
-            free heap <span x-text="info.free_heap || 0"></span> B ·
-            storage free <span x-text="humanFileSize(info.fs_free || 0)"></span>
-          </p>
-          <p class="gm-hint">
-            Active theme: <span x-text="info.theme_name || '—'"></span>
-          </p>
+          <p class="gm-status" :class="resetOk ? 'is-ok' : 'is-err'" x-text="resetStatus"></p>
         </div>
       </section>
       <footer id="footer-placeholder"></footer>

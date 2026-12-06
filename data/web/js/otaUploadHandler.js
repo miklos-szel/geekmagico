@@ -2,6 +2,7 @@ function otaUploadHandler() {
   return {
     uploading: false,
     uploadMessage: "",
+    uploadOk: true,
     uploadType: "firmware",
     progress: 0,
     etaText: "",
@@ -10,12 +11,14 @@ function otaUploadHandler() {
     async uploadFile() {
       const fileInput = this.$refs.fileInput;
       if (!fileInput.files.length) {
-        this.uploadMessage = "Please select a file";
+        this.uploadOk = false;
+        this.uploadMessage = "Please select a .bin file";
         return;
       }
 
       const file = fileInput.files[0];
       if (!file.name.toLowerCase().endsWith(".bin")) {
+        this.uploadOk = false;
         this.uploadMessage = "Only .bin files are allowed";
         return;
       }
@@ -24,7 +27,8 @@ function otaUploadHandler() {
         this.uploadType === "firmware" ? "/api/v1/ota/fw" : "/api/v1/ota/fs";
 
       this.uploading = true;
-      this.uploadMessage = "";
+      this.uploadOk = true;
+      this.uploadMessage = "Uploading… do not unplug the device.";
       this.progress = 0;
       this.etaText = "";
 
@@ -36,48 +40,54 @@ function otaUploadHandler() {
 
       this.xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) {
-          const percent = Math.round((e.loaded / e.total) * 100);
-          this.progress = percent;
+          this.progress = Math.round((e.loaded / e.total) * 100);
           const elapsed = (Date.now() - startTime) / 1000;
           const rate = e.loaded / Math.max(elapsed, 0.001);
           const remaining = e.total - e.loaded;
-          if (rate > 0) {
-            const eta = Math.round(remaining / rate);
-            this.etaText = "ETA: " + eta + "s";
-          } else {
-            this.etaText = "";
-          }
+          this.etaText = rate > 0 ? "ETA: " + Math.round(remaining / rate) + "s" : "";
         } else {
           this.progress = Math.min(99, this.progress + 1);
         }
       };
 
-      this.xhr.onload = async () => {
+      this.xhr.onload = () => {
         this.uploading = false;
+        let data = {};
         try {
-          if (this.xhr.status >= 200 && this.xhr.status < 300) {
-            const data = JSON.parse(this.xhr.responseText || "{}");
-            this.uploadMessage = data.message || "Upload finished";
-            this.progress = 100;
-            this.etaText = "";
-          } else {
-            this.uploadMessage =
-              "Error: " + (this.xhr.responseText || this.xhr.status);
-          }
+          data = JSON.parse(this.xhr.responseText || "{}");
         } catch (e) {
-          this.uploadMessage = "Upload finished";
+          /* ignore */
+        }
+
+        const ok =
+          this.xhr.status >= 200 &&
+          this.xhr.status < 300 &&
+          data.status !== "error" &&
+          data.status !== "Error";
+
+        this.uploadOk = ok;
+        if (ok) {
+          this.progress = 100;
+          this.etaText = "";
+          this.uploadMessage = (data.message || "Update OK") + " — rebooting…";
+        } else {
+          this.etaText = "";
+          this.uploadMessage =
+            "OTA failed: " + (data.message || this.xhr.responseText || "HTTP " + this.xhr.status);
         }
         this.xhr = null;
       };
 
       this.xhr.onerror = () => {
         this.uploading = false;
-        this.uploadMessage = "Upload error";
+        this.uploadOk = false;
+        this.uploadMessage = "Upload failed (network error)";
         this.xhr = null;
       };
 
       this.xhr.onabort = () => {
         this.uploading = false;
+        this.uploadOk = false;
         this.uploadMessage = "Upload canceled";
         this.xhr = null;
       };

@@ -1,298 +1,221 @@
-[data-theme="light"] #theme-sun-rays {
-  fill: #111 !important;
+/* ---------------------------------------------------------------------------
+   GeekMagicO Web UI — Modernized 5-tab Pico.css theme
+   Zero external dependencies, compact density, fully responsive.
+   --------------------------------------------------------------------------- */
+
+:root {
+  --pico-font-size: 87.5%;
+  --pico-spacing: 0.75rem;
+  --pico-form-element-spacing-vertical: 0.45rem;
+  --pico-form-element-spacing-horizontal: 0.75rem;
+  --pico-line-height: 1.45;
+  --gm-accent: #e5484d;
+  --gm-ok: #2da44e;
+  --gm-warn: #d9822b;
+  --gm-err: #e5484d;
+  --gm-card-bg: #ffffff;
+  --gm-card-border: rgba(128, 128, 128, 0.22);
+  --gm-nav-bg: #f8f9fb;
+  --gm-surface: rgba(128, 128, 128, 0.08);
 }
 
-[data-theme="light"] #theme-main-circle {
-  fill: #111 !important;
+[data-theme="dark"] {
+  --gm-card-bg: #1f2328;
+  --gm-card-border: rgba(255, 255, 255, 0.1);
+  --gm-nav-bg: #16191d;
+  --gm-surface: rgba(255, 255, 255, 0.06);
+  background: #121518;
+  color: #edf0f3;
 }
 
-[data-theme="dark"] #theme-main-circle {
-  fill: transparent !important;
-}
-.theme-switch-btn svg {
-  display: block;
-  stroke: #222;
-  transition:
-    opacity 0.3s,
-    transform 0.5s;
-  opacity: 1;
-}
-
-[data-theme="dark"] .theme-switch-btn svg {
-  stroke: #f1f1f1;
-}
-
-.theme-switch-btn {
-  position: absolute;
-  top: 1rem;
-  right: 1rem;
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 0;
-  outline: none;
-  transition: filter 0.2s;
-  z-index: 10;
-}
-
-.theme-switch-btn svg {
-  display: block;
-  stroke: #222;
-}
-
-[data-theme="dark"] .theme-switch-btn svg {
-  stroke: #f1f1f1;
-}
-
-.theme-switch-btn:hover svg {
-  filter: drop-shadow(0 0 2px #0077b6);
+[data-theme="light"] {
+  background: #f3f5f8;
+  color: #1f2328;
 }
 
 html,
 body {
   height: 100%;
+  transition: background-color 0.18s ease, color 0.18s ease;
 }
 
 body {
-  min-height: 100vh;
   display: flex;
   flex-direction: column;
   margin: 0;
-}
-
-#theme-waterdrop-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
-  z-index: 9999;
-  background: var(--theme-waterdrop-bg, #fff);
-  clip-path: circle(0% at 50% 50%);
-  transition: clip-path 0.7s cubic-bezier(0.4, 0, 0.2, 1);
-  will-change: clip-path, background;
-  opacity: 1;
-}
-#theme-waterdrop-overlay.active {
-  pointer-events: auto;
-  opacity: 1;
+  min-height: 100vh;
 }
 
 main.container {
-  flex: 1 0 auto;
   display: flex;
+  flex: 1 0 auto;
   flex-direction: column;
+  max-width: 820px;
+  padding-bottom: 1.5rem;
 }
 
 footer {
   margin-top: auto;
+  padding: 1.25rem 0 0.5rem;
   text-align: center;
+  opacity: 0.78;
 }
 
-[data-theme="dark"] {
-  background: #181a1b;
-  color: #f1f1f1;
-}
-
-[data-theme="dark"] a {
-  color: #8ecae6;
-}
-
-[data-theme="dark"] header,
-[data-theme="dark"] footer {
-  background: #181a1b;
-}
-[data-theme="light"] header,
-[data-theme="light"] footer {
-  background: #fff;
-}
-
-[data-theme="light"] {
-  background: #fff;
-  color: #222;
-}
-
-[data-theme="light"] a {
-  color: #0077b6;
-}
-
-details.dropdown {
-  position: absolute;
-  top: 1rem;
-  right: 1rem;
-}
-
-details.dropdown[open] ul {
-  background: inherit;
-  border: 1px solid #ccc;
-  border-radius: 0.5em;
-  padding: 0.5em 0;
-  margin: 0;
-  list-style: none;
-  min-width: 120px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-}
-
-details.dropdown ul li a {
-  display: block;
-  padding: 0.5em 1em;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-details.dropdown ul li a:hover {
-  background: #eee;
-}
-
-.wifi-back-link {
-  margin-left: 2em;
-}
-.wifi-section {
-  margin-top: 2rem;
-}
-.wifi-connect {
-  margin-top: 1.5rem;
-}
-.password-row {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-}
-.action-row {
-  margin-top: 0.5rem;
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-}
-.scan-table-container {
-  margin-top: 1em;
-}
-.wifi-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.wifi-table th,
-.wifi-table td {
-  padding: 0.4rem;
-  vertical-align: middle;
-  border-bottom: 1px solid #ddd;
-}
-.wifi-table th {
-  text-align: left;
-}
-.ssid-cell {
-  max-width: 260px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.signal-cell {
-  color: #666;
-}
-.signal-cell .bars {
-  font-family: monospace;
-  color: #666;
-  margin-left: 0.5rem;
-}
-.no-networks {
-  padding: 0.6rem;
-}
-.scan-btn {
-  margin-right: 0.6rem;
-}
-
-.eye-btn {
-  background: none;
-  border: none;
-  padding: 0.15rem;
-  cursor: pointer;
-  color: inherit;
-}
-.eye-btn svg {
-  display: block;
-}
-.eye-btn {
-  background: none;
-  border: none;
-  padding: 0.15rem;
-  cursor: pointer;
-  color: inherit;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 0;
-}
-.eye-btn svg {
-  display: block;
-  overflow: visible;
-  width: 18px;
-  height: 18px;
+button,
+[type="submit"],
+[type="button"],
+[type="reset"],
+[role="button"] {
+  --pico-form-element-spacing-horizontal: 0.9rem;
+  font-size: 0.88rem;
 }
 
 /* ---------------------------------------------------------------------------
-   GeekMagicO five-tab layout
-   Mirrors the stock firmware's shape: a dark top nav, then numbered sections
-   each with a red left rule and their own SAVE button.
+   Top navigation bar (integrated brand, tabs, and theme toggle)
    --------------------------------------------------------------------------- */
 
 .gm-nav {
-  background: var(--pico-card-background-color, #2c3136);
-  border-bottom: 1px solid var(--pico-muted-border-color);
-  margin: 0 0 1.5rem;
-  padding: 0.75rem 1rem;
+  background: var(--gm-nav-bg);
+  border-bottom: 1px solid var(--gm-card-border);
+  margin: 0 0 1.25rem;
+  padding: 0.55rem 0;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.gm-nav-inner {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  justify-content: space-between;
+  max-width: 820px;
+  padding-bottom: 0;
+  padding-top: 0;
+}
+
+.gm-brand {
+  color: var(--pico-color);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.gm-nav nav {
+  flex: 1 1 auto;
 }
 
 .gm-nav ul {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.75rem;
+  gap: 0.25rem 0.4rem;
   justify-content: center;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.gm-nav a {
+.gm-nav nav a {
+  border-radius: 6px;
   color: var(--pico-color);
-  font-size: 1.15rem;
-  padding: 0.25rem 0.25rem;
+  display: inline-block;
+  font-size: 0.92rem;
+  font-weight: 500;
+  padding: 0.35rem 0.65rem;
   text-decoration: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.gm-nav a:hover {
-  text-decoration: underline;
+.gm-nav nav a:hover {
+  background: var(--gm-surface);
 }
 
-.gm-nav a.active {
-  border-bottom: 2px solid var(--pico-primary);
+.gm-nav nav a.active {
+  background: var(--pico-primary-background, #0172ad);
+  color: #fff;
   font-weight: 600;
 }
 
-.gm-section {
-  margin-bottom: 2rem;
+.theme-switch-btn {
+  align-items: center;
+  background: var(--gm-surface);
+  border: 1px solid var(--gm-card-border);
+  border-radius: 8px;
+  color: var(--pico-color);
+  cursor: pointer;
+  display: inline-flex;
+  height: 2.1rem;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  width: 2.1rem;
 }
 
-.gm-section > h2 {
-  background: var(--pico-card-sectioning-background-color, #383d42);
-  border-left: 6px solid #e5484d;
-  font-size: 1rem;
-  font-weight: 400;
-  margin: 0 0 0.75rem;
-  padding: 0.5rem 0.85rem;
+.theme-switch-btn:hover {
+  border-color: var(--pico-primary);
 }
+
+/* ---------------------------------------------------------------------------
+   Cards / Sections
+   --------------------------------------------------------------------------- */
+
+.gm-section {
+  background: var(--gm-card-bg);
+  border: 1px solid var(--gm-card-border);
+  border-radius: 10px;
+  margin-bottom: 1.15rem;
+  padding: 1rem 1.15rem;
+}
+
+.gm-section-head {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.gm-section > h2,
+.gm-section-head > h2 {
+  align-items: center;
+  border-left: 4px solid var(--gm-accent);
+  display: flex;
+  font-size: 1rem;
+  font-weight: 600;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  padding-left: 0.6rem;
+}
+
+.gm-section-head > h2 {
+  margin-bottom: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   Form Rows & Grids
+   --------------------------------------------------------------------------- */
 
 .gm-row {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.25rem;
-  margin-bottom: 0.5rem;
+  gap: 0.5rem 0.9rem;
+  margin-bottom: 0.65rem;
 }
 
 .gm-row > label {
+  font-weight: 500;
   margin: 0;
-  min-width: 10rem;
+  min-width: 9.5rem;
+}
+
+.gm-row > label.gm-inline-label {
+  min-width: auto;
 }
 
 .gm-row input,
@@ -301,54 +224,306 @@ details.dropdown ul li a:hover {
   width: auto;
 }
 
-/* Pico sizes checkboxes and radios itself; the width:auto above collapses
-   them to a sliver, so restore their intended box. */
+.gm-row input[type="text"],
+.gm-row input[type="password"] {
+  flex: 1 1 13rem;
+  max-width: 24rem;
+}
+
+.gm-row input[type="number"] {
+  width: 6.5rem;
+}
+
 .gm-row input[type="checkbox"],
 .gm-row input[type="radio"] {
-  block-size: 1.25rem;
-  inline-size: 1.25rem;
+  block-size: 1.2rem;
+  inline-size: 1.2rem;
 }
 
 .gm-row input[type="range"] {
+  flex: 1 1 10rem;
   min-inline-size: 8rem;
 }
 
 .gm-row input[type="color"] {
-  block-size: 2.2rem;
-  inline-size: 4rem;
+  block-size: 2.1rem;
+  border-radius: 6px;
+  cursor: pointer;
+  inline-size: 3.6rem;
   padding: 2px;
 }
+
+.gm-grid-2 {
+  display: grid;
+  gap: 0.6rem 1.2rem;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+}
+
+.gm-grid-3 {
+  display: grid;
+  gap: 0.6rem 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+}
+
+.gm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.gm-field label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  margin: 0;
+  opacity: 0.82;
+}
+
+.gm-field input,
+.gm-field select {
+  margin: 0;
+  width: 100%;
+}
+
+/* ---------------------------------------------------------------------------
+   Hints, Badges & Status Feedback
+   --------------------------------------------------------------------------- */
 
 .gm-hint {
   color: var(--pico-muted-color);
   display: block;
-  font-size: 0.85rem;
-  margin-bottom: 0.75rem;
+  font-size: 0.84rem;
+  margin: 0 0 0.65rem;
 }
 
 .gm-warn {
-  color: #f0a24a;
+  background: rgba(217, 130, 43, 0.12);
+  border-left: 3px solid var(--gm-warn);
+  border-radius: 4px;
+  color: var(--gm-warn);
+  font-size: 0.85rem;
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.5rem 0.75rem;
 }
 
 .gm-danger {
-  color: #e5484d;
+  color: var(--gm-err);
+  font-size: 0.85rem;
+  margin: 0 0 0.65rem;
 }
+
+.gm-badge {
+  align-items: center;
+  background: var(--gm-surface);
+  border: 1px solid var(--gm-card-border);
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 0.76rem;
+  font-weight: 600;
+  gap: 0.35rem;
+  padding: 0.15rem 0.6rem;
+  white-space: nowrap;
+}
+
+.gm-badge.is-ok {
+  background: rgba(45, 164, 78, 0.14);
+  border-color: rgba(45, 164, 78, 0.35);
+  color: var(--gm-ok);
+}
+
+.gm-badge.is-warn {
+  background: rgba(217, 130, 43, 0.14);
+  border-color: rgba(217, 130, 43, 0.35);
+  color: var(--gm-warn);
+}
+
+.gm-badge.is-err {
+  background: rgba(229, 72, 77, 0.14);
+  border-color: rgba(229, 72, 77, 0.35);
+  color: var(--gm-err);
+}
+
+.gm-badge.is-accent {
+  background: rgba(1, 114, 173, 0.16);
+  border-color: rgba(1, 114, 173, 0.4);
+  color: var(--pico-primary);
+}
+
+.gm-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.gm-actions button,
+.gm-save {
+  margin: 0;
+  width: auto;
+}
+
+.gm-status {
+  font-size: 0.84rem;
+  font-weight: 500;
+  margin: 0.5rem 0 0;
+}
+
+.gm-status:empty {
+  display: none;
+}
+
+.gm-status.is-ok {
+  color: var(--gm-ok);
+}
+
+.gm-status.is-err {
+  color: var(--gm-err);
+}
+
+/* ---------------------------------------------------------------------------
+   Summary Stats, Signal Bars & Storage Meter
+   --------------------------------------------------------------------------- */
+
+.gm-stats {
+  display: grid;
+  gap: 0.6rem;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  margin-bottom: 0.75rem;
+}
+
+.gm-stat {
+  background: var(--gm-surface);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+}
+
+.gm-stat-label {
+  color: var(--pico-muted-color);
+  display: block;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+}
+
+.gm-stat-value {
+  display: block;
+  font-size: 1.05rem;
+  font-weight: 600;
+  margin-top: 0.1rem;
+}
+
+.gm-sig {
+  align-items: flex-end;
+  display: inline-flex;
+  gap: 2px;
+  height: 14px;
+  vertical-align: middle;
+}
+
+.gm-sig i {
+  background: var(--gm-card-border);
+  border-radius: 1px;
+  display: inline-block;
+  width: 3px;
+}
+
+.gm-sig i:nth-child(1) { height: 4px; }
+.gm-sig i:nth-child(2) { height: 7px; }
+.gm-sig i:nth-child(3) { height: 10px; }
+.gm-sig i:nth-child(4) { height: 14px; }
+.gm-sig i.on { background: var(--gm-ok); }
+
+.gm-meter {
+  background: var(--gm-surface);
+  border-radius: 999px;
+  height: 8px;
+  margin: 0.35rem 0 0.5rem;
+  overflow: hidden;
+  width: 100%;
+}
+
+.gm-meter-fill {
+  background: var(--pico-primary);
+  border-radius: 999px;
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.gm-meter-fill.is-high {
+  background: var(--gm-warn);
+}
+
+.gm-meter-fill.is-full {
+  background: var(--gm-err);
+}
+
+/* ---------------------------------------------------------------------------
+   Live TFT Clock Preview (Time page)
+   --------------------------------------------------------------------------- */
+
+.gm-clock-preview-wrap {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+}
+
+.gm-clock-preview {
+  align-items: center;
+  background: #000;
+  border: 2px solid var(--gm-card-border);
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 2px #1c1f23;
+  display: flex;
+  flex-direction: column;
+  height: 156px;
+  justify-content: center;
+  padding: 0.75rem;
+  width: 156px;
+}
+
+.gm-clock-digits {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+}
+
+.gm-clock-date {
+  color: #8b949e;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  margin-top: 0.55rem;
+}
+
+.gm-clock-ampm {
+  color: #8b949e;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  margin-top: 0.2rem;
+}
+
+/* ---------------------------------------------------------------------------
+   Themes, Checklists & File Manager
+   --------------------------------------------------------------------------- */
 
 .gm-theme-grid {
   display: grid;
-  gap: 0.6rem;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-  margin-bottom: 1rem;
+  gap: 0.55rem;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  margin-bottom: 0.75rem;
 }
 
 .gm-theme-grid button {
   margin: 0;
+  text-align: left;
 }
 
 .gm-checklist {
   display: grid;
-  gap: 0.25rem;
-  margin-bottom: 1rem;
+  gap: 0.35rem 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  margin-bottom: 0.9rem;
 }
 
 .gm-checklist label {
@@ -362,10 +537,19 @@ details.dropdown ul li a:hover {
   margin: 0;
 }
 
-.gm-files {
-  border: 1px solid var(--pico-muted-border-color);
-  border-radius: 6px;
+.gm-dropzone {
+  background: var(--gm-surface);
+  border: 2px dashed var(--gm-card-border);
+  border-radius: 8px;
+  margin-bottom: 0.75rem;
   padding: 1rem;
+  text-align: center;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.gm-dropzone.is-over {
+  background: rgba(1, 114, 173, 0.12);
+  border-color: var(--pico-primary);
 }
 
 .gm-files table {
@@ -374,19 +558,20 @@ details.dropdown ul li a:hover {
 
 .gm-files td,
 .gm-files th {
-  padding: 0.4rem 0.5rem;
+  font-size: 0.85rem;
+  padding: 0.45rem 0.5rem;
   vertical-align: middle;
 }
 
 .gm-files td button {
   margin: 0;
-  padding: 0.25rem 0.9rem;
+  padding: 0.25rem 0.65rem;
   width: auto;
 }
 
 .gm-file-actions {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.4rem;
   justify-content: flex-end;
 }
 
@@ -394,7 +579,7 @@ details.dropdown ul li a:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin: 0.75rem 0;
+  margin: 0.65rem 0;
 }
 
 .gm-upload-actions button {
@@ -403,27 +588,18 @@ details.dropdown ul li a:hover {
 }
 
 .gm-progress {
-  font-size: 0.85rem;
-  margin-top: 0.75rem;
-  max-height: 12rem;
+  font-size: 0.84rem;
+  margin-top: 0.6rem;
+  max-height: 11rem;
   overflow-y: auto;
 }
 
 .gm-progress div {
-  border-bottom: 1px solid var(--pico-muted-border-color);
+  border-bottom: 1px solid var(--gm-card-border);
   display: flex;
   gap: 1rem;
   justify-content: space-between;
-  padding: 0.15rem 0;
-}
-
-.gm-status {
-  margin-top: 0.5rem;
-  min-height: 1.2rem;
-}
-
-.gm-save {
-  width: auto;
+  padding: 0.2rem 0;
 }
 
 .gm-scroll {
@@ -431,44 +607,60 @@ details.dropdown ul li a:hover {
 }
 
 /* ---------------------------------------------------------------------------
-   Compact scale
-   Pico's --pico-font-size grows up to 131% at wide viewports, and its buttons
-   double their horizontal padding — fine for a marketing page, oversized for
-   a dense settings UI on a small device's admin panel. Pin the root size and
-   tighten spacing regardless of viewport width; this rule has no @media
-   guard, so it wins over every one of Pico's breakpoint versions by simply
-   coming later in the cascade.
+   On-demand Image Preview Modal
    --------------------------------------------------------------------------- */
 
-:root {
-  --pico-font-size: 87.5%;
-  --pico-spacing: 0.75rem;
-  --pico-form-element-spacing-vertical: 0.45rem;
-  --pico-form-element-spacing-horizontal: 0.75rem;
-  --pico-line-height: 1.4;
+.gm-modal-backdrop {
+  align-items: center;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 1rem;
+  position: fixed;
+  z-index: 100;
 }
 
-button,
-[type="submit"],
-[type="button"],
-[type="reset"],
-[role="button"] {
-  --pico-form-element-spacing-horizontal: 0.9rem;
-  font-size: 0.9rem;
+.gm-modal {
+  background: var(--gm-card-bg);
+  border: 1px solid var(--gm-card-border);
+  border-radius: 12px;
+  max-width: 320px;
+  padding: 1rem;
+  text-align: center;
+  width: 100%;
 }
 
-h1 {
-  --pico-font-size: 1.5rem;
+.gm-modal img {
+  background: #000;
+  border: 1px solid var(--gm-card-border);
+  border-radius: 8px;
+  display: block;
+  height: 240px;
+  margin: 0.5rem auto 0.75rem;
+  object-fit: contain;
+  width: 240px;
 }
 
-h3 {
-  --pico-font-size: 1.05rem;
-}
+@media (max-width: 600px) {
+  .gm-nav-inner {
+    gap: 0.4rem;
+  }
 
-.gm-hint,
-.gm-status,
-.gm-progress,
-.gm-files td,
-.gm-files th {
-  font-size: 0.85rem;
+  .gm-nav nav {
+    order: 3;
+    width: 100%;
+  }
+
+  .gm-nav ul {
+    justify-content: flex-start;
+  }
+
+  .gm-row > label {
+    min-width: 100%;
+  }
+
+  .gm-section {
+    padding: 0.85rem 0.9rem;
+  }
 }

@@ -145,8 +145,10 @@ def wifi_status(h: APIHandler):
     time.sleep(h.state.get("d.getActionDelay", 0))
     h.json_response({
         "connected": h.state.get("wifi.connected"),
+        "ap_mode": h.state.get("wifi.ap_mode", False),
         "ssid": h.state.get("wifi.ssid"),
         "ip": h.state.get("wifi.ip"),
+        "rssi": h.state.get("wifi.rssi", -52),
     })
 
 
@@ -184,7 +186,7 @@ def wifi_connect(h: APIHandler):
     })
 
     time.sleep(h.state.get("d.wifiConnDelay", 0))
-    h.json_response({"status": "connected", "ssid": ssid, "ip": ip})
+    h.json_response({"status": "connected", "ssid": ssid, "ip": ip, "message": f"Connected — IP {ip}"})
 
 
 @router.route("GET", "/api/v1/ntp/status")
@@ -272,52 +274,6 @@ def ota_cancel(h: APIHandler):
         "ota.message": "cancelled",
     })
     h.json_response({"status": "cancelled"})
-
-
-@router.route("GET", "/api/v1/gif")
-def gif_list(h: APIHandler):
-    if not check_auth(h):
-        return
-    time.sleep(h.state.get("d.getActionDelay", 0))
-    h.json_response(h.state.get("gif.list"))
-
-
-@router.route("POST", "/api/v1/gif")
-def gif_upload(h: APIHandler):
-    if not check_auth(h):
-        return
-    data = h.read_json()
-    name = data.get("name", "uploaded.gif") if data else "uploaded.gif"
-    h.json_response({"status": "success", "filename": name})
-
-
-@router.route("DELETE", "/api/v1/gif")
-def gif_delete(h: APIHandler):
-    if not check_auth(h):
-        return
-    data = h.read_json()
-    if not data or "name" not in data:
-        return h.json_response({"error": "missing name"}, 400)
-    h.json_response({"status": "success", "file": data["name"]})
-
-
-@router.route("POST", "/api/v1/gif/play")
-def gif_play(h: APIHandler):
-    if not check_auth(h):
-        return
-    data = h.read_json()
-    if not data:
-        return h.json_response({"error": "invalid json"}, 400)
-    h.state.set("gif.playing", data.get("name"))
-    h.json_response({"status": "playing"})
-
-
-@router.route("POST", "/api/v1/gif/stop")
-def gif_stop(h: APIHandler):
-    if not check_auth(h):
-        return
-    h.state.set("gif.playing", None)
-    h.json_response({"status": "stopped"})
 
 
 @router.route("POST", "/api/v1/reboot")
@@ -526,11 +482,11 @@ def system_info(h: APIHandler):
     display = state_defaults(h, "display", DISPLAY_DEFAULTS)
     h.json_response({
         "model": "SmallTV-Ultra", "firmware": "GeekMagicO", "version": "dev",
-        "free_heap": 27000, "chip_id": 123456, "uptime_s": 42,
+        "free_heap": 27000, "max_free_block": 24800, "chip_id": 123456, "uptime_s": 3742,
         "fs_total": 2000000, "fs_used": 500000, "fs_free": 1500000,
         "theme": display.get("theme", 0),
         "theme_name": THEMES[display.get("theme", 0)],
-        "ip": "192.168.4.1", "ap_mode": False, "ssid": "TestSSID",
+        "ip": "192.168.4.1", "ap_mode": False, "ssid": "TestSSID", "rssi": -52,
     })
 
 
@@ -584,10 +540,33 @@ def files_list(h: APIHandler):
     files = _files(h)
     used = sum(f["size"] for f in files)
     h.json_response({
-        "dir": IMAGE_DIR, "files": files,
+        "dir": IMAGE_DIR, "current": h.state.get("files.selected", ""),
+        "files": files,
         "totalBytes": 2000000, "usedBytes": used,
         "freeBytes": 2000000 - used,
     })
+
+
+@router.route("GET", "/api/v1/files/raw")
+def files_raw(h: APIHandler):
+    if not check_auth(h) or _reject_unknown_dir(h):
+        return
+    names = parse_qs(urlparse(h.path).query).get("name")
+    name = names[0] if names else ""
+    if not name or not any(f["name"] == name for f in _files(h)):
+        h.json_response({"status": "error", "message": "File not found"}, 404)
+        return
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240">'
+        f'<rect width="240" height="240" fill="#18222e"/>'
+        f'<text x="120" y="125" fill="#fff" font-family="sans-serif" font-size="14" text-anchor="middle">{name}</text>'
+        f'</svg>'
+    ).encode()
+    h.send_response(200)
+    h.send_header("Content-Type", "image/svg+xml")
+    h.send_header("Content-Length", str(len(svg)))
+    h.end_headers()
+    h.wfile.write(svg)
 
 
 @router.route("POST", "/api/v1/files")
