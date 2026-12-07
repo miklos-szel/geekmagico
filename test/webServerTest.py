@@ -330,6 +330,7 @@ WEB_DEFAULTS = {
 THEMES = [
     "Weather Clock Today", "Weather Forecast", "Photo Album",
     "Time Style 1", "Time Style 2", "Time Style 3", "Simple Weather Clock",
+    "Weather Clock Pro",
 ]
 
 

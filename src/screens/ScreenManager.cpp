@@ -48,17 +48,19 @@ TimeStyleScreen timeStyle3(STYLE_WITH_WEATHER, "Time Style 3");
 WeatherClockScreen weatherClock;
 WeatherForecastScreen weatherForecast;
 SimpleWeatherClockScreen simpleWeatherClock;
+WeatherClockProScreen weatherClockPro;
 PhotoAlbumScreen photoAlbum;
 
 // Indexed by ThemeId.
 const std::array<Screen*, THEME_COUNT> SCREENS = {
-    &weatherClock,     // THEME_WEATHER_CLOCK
-    &weatherForecast,  // THEME_WEATHER_FORECAST
-    &photoAlbum,       // THEME_PHOTO_ALBUM
-    &timeStyle1,       // THEME_TIME_STYLE_1
-    &timeStyle2,       // THEME_TIME_STYLE_2
-    &timeStyle3,       // THEME_TIME_STYLE_3
-    &simpleWeatherClock,
+    &weatherClock,        // THEME_WEATHER_CLOCK
+    &weatherForecast,     // THEME_WEATHER_FORECAST
+    &photoAlbum,          // THEME_PHOTO_ALBUM
+    &timeStyle1,          // THEME_TIME_STYLE_1
+    &timeStyle2,          // THEME_TIME_STYLE_2
+    &timeStyle3,          // THEME_TIME_STYLE_3
+    &simpleWeatherClock,  // THEME_SIMPLE_WEATHER
+    &weatherClockPro,     // THEME_WEATHER_CLOCK_PRO
 };
 
 uint8_t activeIndex = 0;
