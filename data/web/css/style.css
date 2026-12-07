@@ -225,9 +225,14 @@ button,
 }
 
 .gm-row input[type="text"],
-.gm-row input[type="password"] {
+.gm-row input[type="password"],
+.gm-row input[type="url"] {
   flex: 1 1 13rem;
   max-width: 24rem;
+}
+
+.gm-row input[type="url"] {
+  max-width: 34rem;
 }
 
 .gm-row input[type="number"] {
@@ -360,6 +365,26 @@ button,
 .gm-save {
   margin: 0;
   width: auto;
+}
+
+.gm-subhead {
+  font-size: 0.88rem;
+  font-weight: 600;
+  margin: 0 0 0.45rem;
+}
+
+.gm-divider {
+  border: 0;
+  border-top: 1px solid var(--gm-card-border);
+  margin: 0.9rem 0;
+}
+
+.gm-ota-card {
+  background: var(--gm-surface);
+  border: 1px solid var(--gm-card-border);
+  border-radius: 8px;
+  margin: 0.6rem 0 0.25rem;
+  padding: 0.75rem 0.9rem;
 }
 
 .gm-status {

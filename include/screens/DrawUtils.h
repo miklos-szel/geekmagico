@@ -55,12 +55,8 @@ class DrawUtils {
     static auto cachedText(int16_t xPos, int16_t yPos, const String& text, String& cache, uint8_t size, uint16_t foreground,
                            uint16_t background, TextAlign align) -> bool;
 
-    static void sevenSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t height, int16_t thickness, uint8_t digit,
-                              uint16_t foreground, uint16_t background);
     static void roundedSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t height, int16_t thickness,
                                 uint8_t digit, uint16_t foreground, uint16_t ghostColor, uint16_t background);
-    static void sevenSegColon(int16_t xPos, int16_t yPos, int16_t height, int16_t thickness, bool visible, uint16_t foreground,
-                              uint16_t background);
 
     static void weatherGlyph(int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, uint16_t background);
 

@@ -24,9 +24,9 @@ A five-tab web interface — **Network, Weather, Time, Pictures, Settings** — 
 | | |
 |---|---|
 | **Weather** | Current conditions and a multi-day forecast. Works with no API key at all; set an OpenWeatherMap key for higher refresh rates. |
-| **Clock** | Three time styles plus a simple weather clock. Per-digit colours, 12/24h, date format, colon blink, selectable font. The timezone resolves itself, with a manual UTC offset as fallback. |
+| **Clock** | Weather Clock Today and Weather Clock Pro. Per-digit colours, 12/24h, date format, colon blink. The timezone resolves itself, with a manual UTC offset as fallback. |
 | **Photo album** | JPG and GIF slideshow from onboard storage, in order or shuffled, with **folder upload** from the browser. |
-| **Themes** | Seven screens, switchable by hand or on a timer. |
+| **Themes** | Four screens, switchable by hand or on a timer. |
 | **Display** | Brightness control and a scheduled night mode. |
 | **System** | OTA firmware updates, screen rotation, factory reset, rescue boot mode. |
 
@@ -184,6 +184,30 @@ Two asymmetries are worth knowing before you bake a key in:
 | Display | [Arduino_GFX](https://github.com/moononournation/Arduino_GFX) (ST7789, SPI, RGB565) |
 | Decoders | [AnimatedGIF](https://github.com/bitbank2/AnimatedGIF), [TJpg_Decoder](https://github.com/Bodmer/TJpg_Decoder) |
 | Web UI | [Pico.css](https://picocss.com/docs) + [Alpine.js](https://alpinejs.dev/), vendored — no CDN |
+
+## OTA updates from URL
+
+Once GeekMagicO is installed, **Settings → Firmware & Filesystem OTA Update** supports updating
+directly from a URL in addition to manual `.bin` uploads.
+
+- **Default source:** `https://raw.githubusercontent.com/miklos-szel/geekmagico/ota/manifest.json`
+- **How it works:** Your browser downloads the manifest and `.bin` image over HTTPS and streams it
+  to the device's `/api/v1/ota/fw?md5=<hex>` (or `/fs?md5=<hex>`) endpoint, where the ESP8266
+  verifies the MD5 before rebooting. This avoids TLS overhead on the ESP8266 while keeping
+  `firmware.bin` within the 512KB ceiling.
+- **Custom URLs:** You can point the field at any custom `manifest.json` or direct CORS-enabled
+  `.bin` URL (such as a fork or local server), and reset to the default at any time.
+- **Publishing a release to the `ota` branch:**
+
+  ```bash
+  make release VERSION=1.5.2 MSG="Short release summary"
+  ```
+
+  This runs clang-tidy, commits pending changes, merges into `main` if on a feature branch, tags
+  `vX.Y.Z-geekmagico`, builds clean release binaries into `build/`, publishes `manifest.json` +
+  images to the single-commit orphan `ota` branch, and pushes `main` and the tag. To only rebuild
+  and republish the `ota` branch without tagging, run `make ota` (or `make ota-local` without
+  pushing).
 
 ## API
 

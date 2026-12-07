@@ -9,8 +9,10 @@ This file should be ran from this local directory
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import base64
+import hashlib
 import json
 import os
+import re
 import threading
 import time
 import argparse
@@ -248,20 +250,100 @@ def ota_status(h: APIHandler):
     })
 
 
+def _extract_multipart_file(content_type: str, body: bytes):
+    """Return the first uploaded file payload from a multipart/form-data body."""
+    m = re.search(r'boundary=([^;\s]+)', content_type or '')
+    if not m:
+        return body
+    boundary = m.group(1).strip('"').encode()
+    for part in body.split(b"--" + boundary)[1:]:
+        if part.startswith(b"--"):
+            break
+        sep = part.find(b"\r\n\r\n")
+        if sep != -1:
+            payload = part[sep + 4:]
+            if payload.endswith(b"\r\n"):
+                payload = payload[:-2]
+            return payload
+    return body
+
+
 @router.route("POST", "/api/v1/ota/fw")
 @router.route("POST", "/api/v1/ota/fs")
 def ota_start(h: APIHandler):
     if not check_auth(h):
         return
-    total = int(h.headers.get("Content-Length", 0))
+    total = int(h.headers.get("Content-Length", 0) or 0)
+    raw_body = h.rfile.read(total) if total > 0 else b""
+    payload = _extract_multipart_file(h.headers.get("Content-Type", ""), raw_body)
+
+    qs = parse_qs(urlparse(h.path).query)
+    if "md5" in qs:
+        expected_md5 = qs["md5"][0].strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", expected_md5):
+            h.state.update({"ota.inProgress": False, "ota.error": True, "ota.message": "Invalid md5 parameter"})
+            return h.json_response({"status": "error", "message": "Invalid md5 parameter"}, 500)
+        actual_md5 = hashlib.md5(payload).hexdigest()
+        if actual_md5 != expected_md5:
+            h.state.update({"ota.inProgress": False, "ota.error": True, "ota.message": "MD5 Check Failed"})
+            return h.json_response({"status": "error", "message": "MD5 Check Failed"}, 500)
+
+    if len(payload) == 0:
+        h.state.update({"ota.inProgress": False, "ota.error": True, "ota.message": "Empty upload"})
+        return h.json_response({"status": "error", "message": "Empty upload"}, 500)
+
+    msg = f"Update OK ({len(payload)} bytes)"
     h.state.update({
-        "ota.inProgress": True,
-        "ota.bytesWritten": 0,
-        "ota.totalBytes": total,
+        "ota.inProgress": False,
+        "ota.bytesWritten": len(payload),
+        "ota.totalBytes": len(payload),
         "ota.error": False,
-        "ota.message": "upload started",
+        "ota.message": msg,
     })
-    h.json_response({"status": "upload started"})
+    h.json_response({"status": "ok", "message": msg})
+
+
+MOCK_OTA_FW = b"\xe9" + b"\x00" * 4095
+MOCK_OTA_FS = b"littlefs-mock" + b"\x00" * 4083
+
+
+@router.route("GET", "/mock/ota/manifest.json")
+def mock_ota_manifest(h: APIHandler):
+    h.json_response({
+        "version": "v9.9.9-geekmagico",
+        "published_at": "2026-12-07T00:00:00Z",
+        "release_url": "https://github.com/miklos-szel/geekmagico/releases/latest",
+        "requires_fs": True,
+        "notes": "Mock OTA release for local UI testing",
+        "firmware": {
+            "url": "firmware.bin",
+            "size": len(MOCK_OTA_FW),
+            "md5": hashlib.md5(MOCK_OTA_FW).hexdigest(),
+        },
+        "littlefs": {
+            "url": "littlefs.bin",
+            "size": len(MOCK_OTA_FS),
+            "md5": hashlib.md5(MOCK_OTA_FS).hexdigest(),
+        },
+    })
+
+
+@router.route("GET", "/mock/ota/firmware.bin")
+def mock_ota_fw(h: APIHandler):
+    h.send_response(200)
+    h.send_header("Content-Type", "application/octet-stream")
+    h.send_header("Content-Length", str(len(MOCK_OTA_FW)))
+    h.end_headers()
+    h.wfile.write(MOCK_OTA_FW)
+
+
+@router.route("GET", "/mock/ota/littlefs.bin")
+def mock_ota_fs(h: APIHandler):
+    h.send_response(200)
+    h.send_header("Content-Type", "application/octet-stream")
+    h.send_header("Content-Length", str(len(MOCK_OTA_FS)))
+    h.end_headers()
+    h.wfile.write(MOCK_OTA_FS)
 
 
 @router.route("POST", "/api/v1/ota/cancel")
@@ -329,7 +411,6 @@ WEB_DEFAULTS = {
 }
 THEMES = [
     "Weather Clock Today", "Weather Forecast", "Photo Album",
-    "Time Style 1", "Time Style 2", "Time Style 3", "Simple Weather Clock",
     "Weather Clock Pro",
 ]
 

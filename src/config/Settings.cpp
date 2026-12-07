@@ -54,7 +54,8 @@ constexpr uint16_t PICTURE_INTERVAL_MIN = 1;
 constexpr uint16_t PICTURE_INTERVAL_MAX = 3600;
 constexpr uint16_t SWITCH_INTERVAL_MIN = 3;
 constexpr uint16_t SWITCH_INTERVAL_MAX = 3600;
-constexpr uint8_t THEME_MASK_ALL = 0xFF;
+constexpr uint8_t THEME_MASK_ALL = static_cast<uint8_t>((1U << THEME_COUNT) - 1U);
+constexpr uint8_t THEME_MASK_RAW_MAX = 0xFF;
 
 // Wrapping the subscript in one place keeps the clang-tidy suppression from
 // spreading across every field read below.
@@ -326,7 +327,8 @@ void settingsFromJson(JsonObjectConst root, Settings& out) {
         readBool(display, "auto_switch", out.display.auto_switch);
         readNumber<uint16_t>(display, "auto_switch_interval_s", out.display.auto_switch_interval_s,
                              SWITCH_INTERVAL_MIN, SWITCH_INTERVAL_MAX);
-        readNumber<uint8_t>(display, "auto_switch_mask", out.display.auto_switch_mask, 0, THEME_MASK_ALL);
+        readNumber<uint8_t>(display, "auto_switch_mask", out.display.auto_switch_mask, 0, THEME_MASK_RAW_MAX);
+        out.display.auto_switch_mask = static_cast<uint8_t>(out.display.auto_switch_mask & THEME_MASK_ALL);
         readNumber<uint8_t>(display, "brightness", out.display.brightness, 0, PERCENT_MAX);
         readBool(display, "night_mode", out.display.night_mode);
         readClock(display, "night_start", out.display.night_start);

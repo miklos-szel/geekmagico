@@ -303,7 +303,7 @@ paths:
       description: "Reboot the device. Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
   /api/v1/ota/fw:
     post:
-      summary: "Upload firmware (OTA)"
+      summary: "Upload firmware (OTA, optional ?md5=<hex>)"
       operationId: "op_v1_post_api_v1_ota_fw"
       responses:
         200:
@@ -329,7 +329,7 @@ paths:
       security:
         - 
           basicAuth: []
-      description: "Upload firmware (OTA). Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
+      description: "Upload firmware (OTA, optional ?md5=<hex>). Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
       requestBody:
         content:
           multipart/form-data:
@@ -338,7 +338,7 @@ paths:
         required: true
   /api/v1/ota/fs:
     post:
-      summary: "Upload filesystem (OTA)"
+      summary: "Upload filesystem (OTA, optional ?md5=<hex>)"
       operationId: "op_v1_post_api_v1_ota_fs"
       responses:
         200:
@@ -364,7 +364,7 @@ paths:
       security:
         - 
           basicAuth: []
-      description: "Upload filesystem (OTA). Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
+      description: "Upload filesystem (OTA, optional ?md5=<hex>). Requires HTTP Basic credentials when auth is enabled on the device (off by default)."
       requestBody:
         content:
           multipart/form-data:

@@ -25,7 +25,6 @@
 #include <array>
 
 #include "screens/ScreenManager.h"
-#include "screens/ClockScreens.h"
 #include "screens/WeatherScreens.h"
 #include "screens/PhotoAlbumScreen.h"
 #include "config/ConfigManager.h"
@@ -40,27 +39,18 @@ constexpr const char* TAG = "Screens";
 constexpr uint32_t TICK_INTERVAL_MS = 200;
 constexpr uint32_t MS_PER_SECOND = 1000;
 
-// Statically allocated: seven screens on the heap would be needless churn on
-// a device with roughly 39KB of it.
-TimeStyleScreen timeStyle1(STYLE_LARGE, "Time Style 1");
-TimeStyleScreen timeStyle2(STYLE_COMPACT, "Time Style 2");
-TimeStyleScreen timeStyle3(STYLE_WITH_WEATHER, "Time Style 3");
+// Statically allocated to avoid heap churn on a constrained ESP8266.
 WeatherClockScreen weatherClock;
 WeatherForecastScreen weatherForecast;
-SimpleWeatherClockScreen simpleWeatherClock;
 WeatherClockProScreen weatherClockPro;
 PhotoAlbumScreen photoAlbum;
 
 // Indexed by ThemeId.
 const std::array<Screen*, THEME_COUNT> SCREENS = {
-    &weatherClock,        // THEME_WEATHER_CLOCK
-    &weatherForecast,     // THEME_WEATHER_FORECAST
-    &photoAlbum,          // THEME_PHOTO_ALBUM
-    &timeStyle1,          // THEME_TIME_STYLE_1
-    &timeStyle2,          // THEME_TIME_STYLE_2
-    &timeStyle3,          // THEME_TIME_STYLE_3
-    &simpleWeatherClock,  // THEME_SIMPLE_WEATHER
-    &weatherClockPro,     // THEME_WEATHER_CLOCK_PRO
+    &weatherClock,     // THEME_WEATHER_CLOCK
+    &weatherForecast,  // THEME_WEATHER_FORECAST
+    &photoAlbum,       // THEME_PHOTO_ALBUM
+    &weatherClockPro,  // THEME_WEATHER_CLOCK_PRO
 };
 
 uint8_t activeIndex = 0;

@@ -181,14 +181,113 @@
         <div class="gm-section">
           <h2>6. Firmware &amp; Filesystem OTA Update</h2>
           <div x-data="otaUploadHandler()">
+            <p class="gm-subhead">From URL (default: GitHub)</p>
+            <form @submit.prevent="checkForUpdates">
+              <div class="gm-row">
+                <input
+                  type="url"
+                  x-model="otaUrl"
+                  placeholder="https://raw.githubusercontent.com/miklos-szel/geekmagico/ota/manifest.json"
+                  :disabled="checking || uploading"
+                  aria-label="OTA manifest or binary URL"
+                />
+                <template x-if="isDirectBinUrl">
+                  <select x-model="directUrlType" :disabled="uploading">
+                    <option value="firmware">Firmware (.bin)</option>
+                    <option value="fs">Filesystem (.bin)</option>
+                  </select>
+                </template>
+                <button type="submit" class="gm-save" :disabled="checking || uploading">
+                  <span x-text="isDirectBinUrl ? 'Download &amp; Flash' : (checking ? 'Checking…' : 'Check Updates')"></span>
+                </button>
+                <button
+                  type="button"
+                  class="secondary outline"
+                  x-show="!isDefaultUrl"
+                  @click="resetOtaUrl()"
+                  :disabled="checking || uploading"
+                >
+                  Reset
+                </button>
+              </div>
+            </form>
+            <p class="gm-hint">
+              Your browser downloads the image from the URL (manifest JSON or direct CORS-enabled
+              <code>.bin</code>) and streams it to the device with MD5 verification.
+            </p>
+            <p class="gm-status" :class="checkOk ? 'is-ok' : 'is-err'" x-text="checkMessage"></p>
+
+            <template x-if="manifest">
+              <div class="gm-ota-card">
+                <div class="gm-row" style="justify-content: space-between; margin-bottom: 0.4rem">
+                  <div>
+                    <strong x-text="manifest.version"></strong>
+                    <span class="gm-hint" style="display: inline; margin-left: 0.4rem" x-show="info.version">
+                      (installed: <span x-text="info.version"></span>)
+                    </span>
+                  </div>
+                  <span
+                    class="gm-badge"
+                    :class="versionBadgeClass(info.version)"
+                    x-text="versionBadgeLabel(info.version)"
+                  ></span>
+                </div>
+
+                <p class="gm-hint" x-show="manifest.notes" x-text="manifest.notes"></p>
+
+                <template x-if="manifest.requires_fs">
+                  <div class="gm-warn">
+                    This release also updates the web UI / filesystem. Flash <strong>Firmware</strong> first,
+                    wait for reboot, then flash <strong>Filesystem</strong> (replaces <code>config.json</code>
+                    and pictures; WiFi credentials survive).
+                  </div>
+                </template>
+                <p class="gm-hint" x-show="!manifest.requires_fs">
+                  Firmware-only update — filesystem flash is not required.
+                </p>
+
+                <div class="gm-actions">
+                  <button
+                    type="button"
+                    class="gm-save"
+                    x-show="manifest.firmware"
+                    :disabled="uploading"
+                    @click="flashFromManifest('firmware')"
+                  >
+                    Install Firmware<span x-text="manifest.firmware && manifest.firmware.size ? ' (' + humanFileSize(manifest.firmware.size) + ')' : ''"></span>
+                  </button>
+                  <button
+                    type="button"
+                    :class="manifest.requires_fs ? 'contrast' : 'secondary outline'"
+                    x-show="manifest.littlefs"
+                    :disabled="uploading"
+                    @click="flashFromManifest('fs')"
+                  >
+                    Install Filesystem<span x-text="manifest.littlefs && manifest.littlefs.size ? ' (' + humanFileSize(manifest.littlefs.size) + ')' : ''"></span>
+                  </button>
+                  <a
+                    x-show="manifest.release_url"
+                    :href="manifest.release_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="gm-hint"
+                    style="margin: 0 0 0 0.25rem"
+                  >Release notes</a>
+                </div>
+              </div>
+            </template>
+
+            <hr class="gm-divider" />
+
+            <p class="gm-subhead">Manual File Upload</p>
             <form @submit.prevent="uploadFile">
               <div class="gm-row">
-                <input type="file" x-ref="fileInput" required accept=".bin" />
-                <select x-model="uploadType">
+                <input type="file" x-ref="fileInput" required accept=".bin" :disabled="uploading" />
+                <select x-model="uploadType" :disabled="uploading">
                   <option value="firmware">Firmware (firmware.bin)</option>
                   <option value="fs">Filesystem (littlefs.bin)</option>
                 </select>
-                <button type="submit" class="gm-save" x-bind:disabled="uploading">Upload</button>
+                <button type="submit" class="gm-save" :disabled="uploading">Upload</button>
               </div>
             </form>
             <p class="gm-hint">
@@ -199,7 +298,7 @@
               <div>
                 <progress max="100" :value="progress"></progress>
                 <div class="gm-row">
-                  <strong x-text="progress + '%'"></strong>
+                  <strong x-text="(phaseLabel ? phaseLabel + ': ' : '') + progress + '%'"></strong>
                   <span x-text="etaText"></span>
                   <button type="button" class="contrast" @click="cancelUpload">Cancel</button>
                 </div>

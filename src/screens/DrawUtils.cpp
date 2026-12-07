@@ -234,68 +234,6 @@ auto DrawUtils::cachedText(int16_t xPos, int16_t yPos, const String& text, Strin
 }
 
 /**
- * @brief Draw one seven-segment digit
- *
- * Gives the clock styles a look the built-in bitmap font cannot, without
- * spending flash on an embedded typeface.
- *
- * @param xPos Left edge
- * @param yPos Top edge
- * @param width Digit width
- * @param height Digit height
- * @param thickness Segment thickness
- * @param digit Value 0-9; anything else blanks the cell
- * @param foreground Segment colour
- * @param background Background colour
- *
- * @return void
- */
-void DrawUtils::sevenSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t height, int16_t thickness,
-                              uint8_t digit, uint16_t foreground, uint16_t background) {
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx == nullptr) {
-        return;
-    }
-
-    gfx->fillRect(xPos, yPos, width, height, background);
-
-    if (digit > MAX_DIGIT) {
-        return;
-    }
-
-    const auto half = static_cast<int16_t>(height / 2);
-    const auto inner = static_cast<int16_t>(width - (2 * thickness));
-    const auto topVertical = static_cast<int16_t>(half - thickness);
-    const auto bottomVertical = static_cast<int16_t>(height - half - thickness);
-
-    if (segmentOn(digit, SEG_TOP)) {
-        gfx->fillRect(static_cast<int16_t>(xPos + thickness), yPos, inner, thickness, foreground);
-    }
-    if (segmentOn(digit, SEG_MIDDLE)) {
-        gfx->fillRect(static_cast<int16_t>(xPos + thickness), static_cast<int16_t>(yPos + half - (thickness / 2)), inner,
-                      thickness, foreground);
-    }
-    if (segmentOn(digit, SEG_BOTTOM)) {
-        gfx->fillRect(static_cast<int16_t>(xPos + thickness), static_cast<int16_t>(yPos + height - thickness), inner,
-                      thickness, foreground);
-    }
-    if (segmentOn(digit, SEG_TOP_LEFT)) {
-        gfx->fillRect(xPos, static_cast<int16_t>(yPos + thickness), thickness, topVertical, foreground);
-    }
-    if (segmentOn(digit, SEG_TOP_RIGHT)) {
-        gfx->fillRect(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + thickness), thickness,
-                      topVertical, foreground);
-    }
-    if (segmentOn(digit, SEG_BOTTOM_LEFT)) {
-        gfx->fillRect(xPos, static_cast<int16_t>(yPos + half), thickness, bottomVertical, foreground);
-    }
-    if (segmentOn(digit, SEG_BOTTOM_RIGHT)) {
-        gfx->fillRect(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + half), thickness,
-                      bottomVertical, foreground);
-    }
-}
-
-/**
  * @brief Draw one sleek rounded seven-segment digit with optional dim ghost segments
  *
  * Uses rounded-rectangle bars separated cleanly at the joints so the clock
@@ -318,47 +256,22 @@ void DrawUtils::roundedSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16
     const auto botVertY = static_cast<int16_t>(midY + thickness);
     const auto botVertH = static_cast<int16_t>((yPos + height - thickness) - botVertY);
 
-    auto barColor = [&](uint8_t seg) -> uint16_t { return segmentOn(digit, seg) ? foreground : ghostColor; };
+    auto drawBar = [&](int16_t barX, int16_t barY, int16_t barW, int16_t barH, uint8_t seg) {
+        const uint16_t color = segmentOn(digit, seg) ? foreground : ghostColor;
+        if (color != background) {
+            gfx->fillRoundRect(barX, barY, barW, barH, radius, color);
+        }
+    };
 
-    gfx->fillRoundRect(static_cast<int16_t>(xPos + thickness), yPos, innerW, thickness, radius, barColor(SEG_TOP));
-    gfx->fillRoundRect(static_cast<int16_t>(xPos + thickness), midY, innerW, thickness, radius, barColor(SEG_MIDDLE));
-    gfx->fillRoundRect(static_cast<int16_t>(xPos + thickness), static_cast<int16_t>(yPos + height - thickness), innerW,
-                       thickness, radius, barColor(SEG_BOTTOM));
-    gfx->fillRoundRect(xPos, static_cast<int16_t>(yPos + thickness), thickness, topVertH, radius,
-                       barColor(SEG_TOP_LEFT));
-    gfx->fillRoundRect(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + thickness),
-                       thickness, topVertH, radius, barColor(SEG_TOP_RIGHT));
-    gfx->fillRoundRect(xPos, botVertY, thickness, botVertH, radius, barColor(SEG_BOTTOM_LEFT));
-    gfx->fillRoundRect(static_cast<int16_t>(xPos + width - thickness), botVertY, thickness, botVertH, radius,
-                       barColor(SEG_BOTTOM_RIGHT));
-}
-
-/**
- * @brief Draw the colon between seven-segment digit groups
- *
- * @param xPos Left edge
- * @param yPos Top edge of the digit row
- * @param height Digit height
- * @param thickness Dot size
- * @param visible Whether to draw or clear
- * @param foreground Dot colour
- * @param background Background colour
- *
- * @return void
- */
-void DrawUtils::sevenSegColon(int16_t xPos, int16_t yPos, int16_t height, int16_t thickness, bool visible,
-                              uint16_t foreground, uint16_t background) {
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx == nullptr) {
-        return;
-    }
-
-    const uint16_t paint = visible ? foreground : background;
-    const auto upper = static_cast<int16_t>(yPos + (height / 3) - (thickness / 2));
-    const auto lower = static_cast<int16_t>(yPos + ((2 * height) / 3) - (thickness / 2));
-
-    gfx->fillRect(xPos, upper, thickness, thickness, paint);
-    gfx->fillRect(xPos, lower, thickness, thickness, paint);
+    drawBar(static_cast<int16_t>(xPos + thickness), yPos, innerW, thickness, SEG_TOP);
+    drawBar(static_cast<int16_t>(xPos + thickness), midY, innerW, thickness, SEG_MIDDLE);
+    drawBar(static_cast<int16_t>(xPos + thickness), static_cast<int16_t>(yPos + height - thickness), innerW, thickness,
+            SEG_BOTTOM);
+    drawBar(xPos, static_cast<int16_t>(yPos + thickness), thickness, topVertH, SEG_TOP_LEFT);
+    drawBar(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + thickness), thickness, topVertH,
+            SEG_TOP_RIGHT);
+    drawBar(xPos, botVertY, thickness, botVertH, SEG_BOTTOM_LEFT);
+    drawBar(static_cast<int16_t>(xPos + width - thickness), botVertY, thickness, botVertH, SEG_BOTTOM_RIGHT);
 }
 
 // Simple vector weather icons. Coordinates are proportional to `size` so the

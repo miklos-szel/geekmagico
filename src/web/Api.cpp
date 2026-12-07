@@ -67,7 +67,7 @@ constexpr int PERCENT_SCALE = 100;
 constexpr const char* AUTH_REALM = "GeekMagicO";
 constexpr const char* AUTH_FAIL_MESSAGE = "Authentication required";
 
-void otaHandleStart(HTTPUpload& upload, int mode) {
+void otaHandleStart(Webserver* webserver, HTTPUpload& upload, int mode) {
     Logger::info((String("OTA start: ") + upload.filename).c_str(), "API::OTA");
 
     otaError = false;
@@ -102,6 +102,18 @@ void otaHandleStart(HTTPUpload& upload, int mode) {
         otaError = true;
         otaStatus = Update.getErrorString();
         Logger::error((String("Update.begin failed: ") + otaStatus).c_str(), "API::OTA");
+        if (mode == U_FS) {
+            LittleFS.begin();
+        }
+        ScreenManager::resume();
+        return;
+    }
+
+    if (webserver->raw().hasArg("md5") && !Update.setMD5(webserver->raw().arg("md5").c_str())) {
+        otaError = true;
+        otaStatus = "Invalid md5 parameter";
+        Logger::error("OTA rejected: invalid md5 parameter", "API::OTA");
+        Update.end();
         if (mode == U_FS) {
             LittleFS.begin();
         }
@@ -266,14 +278,16 @@ void registerApiEndpoints(Webserver* webserver) {
     // responses=200:application/json,401:application/json
     webserver->raw().on("/api/v1/reboot", HTTP_POST, [webserver]() { handleReboot(webserver); });
 
-    // @openapi {post} /ota/fw version=v1 group=OTA summary="Upload firmware (OTA)" requiresAuth=true
-    // requestBody=multipart/form-data responses=200:application/json,401:application/json,500:application/json
+    // @openapi {post} /ota/fw version=v1 group=OTA summary="Upload firmware (OTA, optional ?md5=<hex>)"
+    // requiresAuth=true requestBody=multipart/form-data
+    // responses=200:application/json,401:application/json,500:application/json
     webserver->raw().on(
         "/api/v1/ota/fw", HTTP_POST, [webserver]() { handleOtaFinished(webserver); },
         [webserver]() { handleOtaUpload(webserver, U_FLASH); });
 
-    // @openapi {post} /ota/fs version=v1 group=OTA summary="Upload filesystem (OTA)" requiresAuth=true
-    // requestBody=multipart/form-data responses=200:application/json,401:application/json,500:application/json
+    // @openapi {post} /ota/fs version=v1 group=OTA summary="Upload filesystem (OTA, optional ?md5=<hex>)"
+    // requiresAuth=true requestBody=multipart/form-data
+    // responses=200:application/json,401:application/json,500:application/json
     webserver->raw().on(
         "/api/v1/ota/fs", HTTP_POST, [webserver]() { handleOtaFinished(webserver); },
         [webserver]() { handleOtaUpload(webserver, U_FS); });
@@ -562,7 +576,7 @@ void handleOtaUpload(Webserver* webserver, int mode) {
     switch (upload.status) {
         case UPLOAD_FILE_START:
             webserver->setBusy(true);
-            otaHandleStart(upload, mode);
+            otaHandleStart(webserver, upload, mode);
             break;
         case UPLOAD_FILE_WRITE:
             otaHandleWrite(upload);

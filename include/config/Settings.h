@@ -30,7 +30,7 @@
 /**
  * @brief Number of selectable display themes
  */
-static constexpr uint8_t THEME_COUNT = 8;
+static constexpr uint8_t THEME_COUNT = 4;
 
 /**
  * @brief Accepted range for a UTC offset, in minutes (UTC-12:00 .. UTC+14:00)
@@ -47,11 +47,7 @@ enum ThemeId : uint8_t {
     THEME_WEATHER_CLOCK = 0,
     THEME_WEATHER_FORECAST = 1,
     THEME_PHOTO_ALBUM = 2,
-    THEME_TIME_STYLE_1 = 3,
-    THEME_TIME_STYLE_2 = 4,
-    THEME_TIME_STYLE_3 = 5,
-    THEME_SIMPLE_WEATHER = 6,
-    THEME_WEATHER_CLOCK_PRO = 7,
+    THEME_WEATHER_CLOCK_PRO = 3,
 };
 
 /**

@@ -82,28 +82,9 @@ class WeatherForecastScreen : public Screen {
 };
 
 /**
- * @brief Minimal clock with a single temperature line
- */
-class SimpleWeatherClockScreen : public Screen {
-   public:
-    void enter() override;
-    void tick() override;
-
-    auto needsWeather() const -> bool override { return true; }
-    auto name() const -> const char* override { return "Simple Weather Clock"; }
-
-   private:
-    String _hourCache;
-    String _minuteCache;
-    String _ampmCache;
-    String _tempCache;
-    bool _lastColonVisible = true;
-    bool _colonPainted = false;
-};
-
-/**
- * @brief Cloned & upgraded Weather Clock with rounded-segment clock, 60s bar,
- *        condition-reactive accents, drawn degree symbol, and telemetry pills
+ * @brief Upgraded Weather Clock with large rounded-segment clock (no seconds),
+ *        condition-reactive accents, size-2+ typography, drawn degree symbol,
+ *        and humidity/wind telemetry pills
  */
 class WeatherClockProScreen : public Screen {
    public:
@@ -116,28 +97,21 @@ class WeatherClockProScreen : public Screen {
    private:
     void paintChrome(uint16_t accent);
     void paintClock(const LocalTime& local, uint16_t accent);
-    void paintSecondsBar(const LocalTime& local, uint16_t accent);
     void paintWeather(const WeatherNow& weather, uint16_t accent);
 
     std::array<uint8_t, 4> _lastDigits{};
     bool _lastColonVisible = true;
     bool _colonPainted = false;
-    int16_t _lastSecBarW = -1;
     uint16_t _accentCache = 0;
     uint8_t _iconCondition = 0xFF;
 
-    String _cityCache;
     String _dateCache;
-    String _secCache;
     String _modeCache;
     String _tempCache;
     String _conditionCache;
     String _feelsCache;
     String _humCache;
-    String _windLabelCache;
     String _windValCache;
-    String _pressLabelCache;
-    String _pressValCache;
     String _noDataCache;
 };
 
