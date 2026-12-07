@@ -1,0 +1,17 @@
+{
+  "version": "v1.5.2-geekmagico",
+  "published_at": "2026-12-07T09:15:55Z",
+  "release_url": "https://github.com/miklos-szel/geekmagico/releases/tag/v1.5.2-geekmagico",
+  "requires_fs": true,
+  "notes": "Add URL OTA updates, remove legacy clock themes, and enlarge Weather Clock Pro",
+  "firmware": {
+    "url": "https://raw.githubusercontent.com/miklos-szel/geekmagico/ota/firmware.bin",
+    "size": 506976,
+    "md5": "6108e20a16a8efd0efe6bd4f16625e18"
+  },
+  "littlefs": {
+    "url": "https://raw.githubusercontent.com/miklos-szel/geekmagico/ota/littlefs.bin",
+    "size": 2072576,
+    "md5": "fd8eb26fe01d1f06d73de719a70b25a9"
+  }
+}
