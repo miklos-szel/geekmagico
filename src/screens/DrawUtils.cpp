@@ -296,6 +296,44 @@ void DrawUtils::sevenSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t
 }
 
 /**
+ * @brief Draw one sleek rounded seven-segment digit with optional dim ghost segments
+ *
+ * Uses rounded-rectangle bars separated cleanly at the joints so the clock
+ * reads like a crisp modern instrument cluster rather than raw bitmap blocks.
+ */
+void DrawUtils::roundedSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t height, int16_t thickness,
+                                uint8_t digit, uint16_t foreground, uint16_t ghostColor, uint16_t background) {
+    auto* gfx = DisplayManager::getGfx();
+    if (gfx == nullptr) {
+        return;
+    }
+
+    gfx->fillRect(xPos, yPos, width, height, background);
+
+    const auto radius = static_cast<int16_t>(thickness / 2);
+    const auto half = static_cast<int16_t>(height / 2);
+    const auto midY = static_cast<int16_t>(yPos + half - (thickness / 2));
+    const auto innerW = static_cast<int16_t>(width - (2 * thickness));
+    const auto topVertH = static_cast<int16_t>(midY - (yPos + thickness));
+    const auto botVertY = static_cast<int16_t>(midY + thickness);
+    const auto botVertH = static_cast<int16_t>((yPos + height - thickness) - botVertY);
+
+    auto barColor = [&](uint8_t seg) -> uint16_t { return segmentOn(digit, seg) ? foreground : ghostColor; };
+
+    gfx->fillRoundRect(static_cast<int16_t>(xPos + thickness), yPos, innerW, thickness, radius, barColor(SEG_TOP));
+    gfx->fillRoundRect(static_cast<int16_t>(xPos + thickness), midY, innerW, thickness, radius, barColor(SEG_MIDDLE));
+    gfx->fillRoundRect(static_cast<int16_t>(xPos + thickness), static_cast<int16_t>(yPos + height - thickness), innerW,
+                       thickness, radius, barColor(SEG_BOTTOM));
+    gfx->fillRoundRect(xPos, static_cast<int16_t>(yPos + thickness), thickness, topVertH, radius,
+                       barColor(SEG_TOP_LEFT));
+    gfx->fillRoundRect(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + thickness),
+                       thickness, topVertH, radius, barColor(SEG_TOP_RIGHT));
+    gfx->fillRoundRect(xPos, botVertY, thickness, botVertH, radius, barColor(SEG_BOTTOM_LEFT));
+    gfx->fillRoundRect(static_cast<int16_t>(xPos + width - thickness), botVertY, thickness, botVertH, radius,
+                       barColor(SEG_BOTTOM_RIGHT));
+}
+
+/**
  * @brief Draw the colon between seven-segment digit groups
  *
  * @param xPos Left edge

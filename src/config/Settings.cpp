@@ -54,7 +54,7 @@ constexpr uint16_t PICTURE_INTERVAL_MIN = 1;
 constexpr uint16_t PICTURE_INTERVAL_MAX = 3600;
 constexpr uint16_t SWITCH_INTERVAL_MIN = 3;
 constexpr uint16_t SWITCH_INTERVAL_MAX = 3600;
-constexpr uint8_t THEME_MASK_ALL = 0x7F;
+constexpr uint8_t THEME_MASK_ALL = 0xFF;
 
 // Wrapping the subscript in one place keeps the clang-tidy suppression from
 // spreading across every field read below.

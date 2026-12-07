@@ -61,7 +61,7 @@ constexpr uint16_t PICTURE_INTERVAL_MAX = 3600;
 constexpr uint16_t SWITCH_INTERVAL_MIN = 3;
 constexpr uint16_t SWITCH_INTERVAL_MAX = 3600;
 constexpr uint8_t FONT_MAX = 1;
-constexpr uint8_t THEME_MASK_ALL = 0x7F;
+constexpr uint8_t THEME_MASK_ALL = 0xFF;
 
 /**
  * @brief Persist settings and report failure to the client
