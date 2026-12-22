@@ -106,7 +106,8 @@ auto windValue(const WeatherNow& weather) -> String {
 
     const float wind = WeatherClient::toDisplayWind(weather.windMs);
     const bool metersPerSecond = configManager.settings.weather.wind == "ms";
-    return String(wind, (metersPerSecond && wind < WHOLE_NUMBERS_FROM) ? 1U : 0U);
+    String text(wind, (metersPerSecond && wind < WHOLE_NUMBERS_FROM) ? 1U : 0U);
+    return text;
 }
 
 auto windLabel() -> const char* {
@@ -240,12 +241,12 @@ void WeatherClockBase::tick() {
 auto WeatherClockBase::changed(size_t field, const String& value) -> bool {
     // An empty cache means "nothing painted yet", so it must never match.
     const String key = String('=') + value;
-    if (_fields.at(field) == key) {
-        return false;
+    const bool differs = _fields.at(field) != key;
+    if (differs) {
+        _fields.at(field) = key;
     }
 
-    _fields.at(field) = key;
-    return true;
+    return differs;
 }
 
 /**

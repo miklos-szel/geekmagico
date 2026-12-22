@@ -102,6 +102,36 @@ void decodeRow(GlyphCursor& glyph, const std::array<uint16_t, LEVELS>& shades, c
     }
 }
 
+/**
+ * @brief Position every glyph of a line
+ *
+ * @param firstRow Lowered to the topmost row any glyph reaches
+ *
+ * @return Number of glyphs placed
+ */
+auto placeGlyphs(const SmoothFont& font, const TextSlot& slot, int16_t penX, const TextRun* runs, uint8_t runCount,
+                 std::array<GlyphCursor, MAX_GLYPHS>& cursors, int16_t& firstRow) -> size_t {
+    size_t used = 0;
+
+    for (uint8_t index = 0; index < runCount; ++index) {
+        penX = static_cast<int16_t>(penX + runs[index].gapBefore);
+        for (const char* chr = runs[index].text; *chr != '\0' && used < MAX_GLYPHS; ++chr) {
+            SmoothGlyph glyph{};
+            if (!findGlyph(font, *chr, glyph)) {
+                continue;
+            }
+            const auto top = static_cast<int16_t>(slot.baseline - glyph.top);
+            cursors.at(used) = {font.data + glyph.offset, static_cast<int16_t>(penX + glyph.left), top, glyph.width,
+                                glyph.height, 0, 0, index};
+            ++used;
+            firstRow = std::min(firstRow, top);
+            penX = static_cast<int16_t>(penX + glyph.advance);
+        }
+    }
+
+    return used;
+}
+
 }  // namespace
 
 /**
@@ -145,7 +175,7 @@ auto SmoothText::width(const SmoothFont& font, const TextRun* runs, uint8_t runC
  */
 auto SmoothText::draw(const SmoothFont& font, const TextSlot& slot, const TextRun* runs, uint8_t runCount,
                       SlotAlign align, uint16_t background) -> int16_t {
-    const int16_t spare = static_cast<int16_t>(slot.width - SmoothText::width(font, runs, runCount));
+    const auto spare = static_cast<int16_t>(slot.width - SmoothText::width(font, runs, runCount));
     int16_t startX = slot.x;
     if (align == SlotAlign::CENTER) {
         startX = static_cast<int16_t>(slot.x + (spare / 2));
@@ -159,25 +189,8 @@ auto SmoothText::draw(const SmoothFont& font, const TextSlot& slot, const TextRu
     }
 
     std::array<GlyphCursor, MAX_GLYPHS> cursors{};
-    size_t used = 0;
-    int16_t penX = startX;
     int16_t firstRow = slot.y;
-
-    for (uint8_t index = 0; index < runCount; ++index) {
-        penX = static_cast<int16_t>(penX + runs[index].gapBefore);
-        for (const char* chr = runs[index].text; *chr != '\0' && used < MAX_GLYPHS; ++chr) {
-            SmoothGlyph glyph{};
-            if (!findGlyph(font, *chr, glyph)) {
-                continue;
-            }
-            const auto top = static_cast<int16_t>(slot.baseline - glyph.top);
-            cursors.at(used) = {font.data + glyph.offset, static_cast<int16_t>(penX + glyph.left), top, glyph.width,
-                                glyph.height, 0, 0, index};
-            ++used;
-            firstRow = std::min(firstRow, top);
-            penX = static_cast<int16_t>(penX + glyph.advance);
-        }
-    }
+    const size_t used = placeGlyphs(font, slot, startX, runs, runCount, cursors, firstRow);
 
     std::array<uint16_t, PANEL_WIDTH> line{};
     std::array<uint16_t, LEVELS> shades{};
