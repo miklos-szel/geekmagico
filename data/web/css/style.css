@@ -144,7 +144,7 @@ button,
   background: var(--gm-surface);
   border: 1px solid var(--gm-card-border);
   border-radius: 8px;
-  color: var(--pico-color);
+  color: inherit; /* Pico resets --pico-color to white on buttons */
   cursor: pointer;
   display: inline-flex;
   height: 2.1rem;
@@ -169,6 +169,25 @@ button,
   border-radius: 10px;
   margin-bottom: 1.15rem;
   padding: 1rem 1.15rem;
+}
+
+.gm-form {
+  margin: 0;
+  padding: 0;
+}
+
+.gm-load-error {
+  align-items: center;
+  border-color: var(--gm-err);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  justify-content: space-between;
+}
+
+.gm-load-error button {
+  margin: 0;
+  width: auto;
 }
 
 .gm-section-head {

@@ -88,6 +88,25 @@ void assignString(JsonDocument& doc, const char* key, std::string& target) {
     }
 }
 
+/**
+ * @brief Copy an optional percentage, rejecting values above 100
+ *
+ * @return false when the field is present but out of range
+ */
+auto readPercent(JsonDocument& doc, const char* key, uint8_t& target) -> bool {
+    if (!doc[key].is<uint8_t>()) {
+        return true;
+    }
+
+    const uint8_t value = doc[key].as<uint8_t>();
+    if (value > MAX_PERCENT) {
+        return false;
+    }
+    target = value;
+
+    return true;
+}
+
 // ---------------------------------------------------------------- weather
 
 void weatherConfigGet(Webserver* webserver) {
@@ -406,7 +425,6 @@ void displayConfigSet(Webserver* webserver) {
 
     DisplaySettings& cfg = configManager.settings.display;
     bool rotationChanged = false;
-    bool secondsChanged = false;
     bool themeChanged = false;
 
     if (doc["theme"].is<uint8_t>()) {
@@ -428,18 +446,12 @@ void displayConfigSet(Webserver* webserver) {
     if (doc["auto_switch_mask"].is<uint8_t>()) {
         cfg.auto_switch_mask = static_cast<uint8_t>(doc["auto_switch_mask"].as<uint8_t>() & THEME_MASK_ALL);
     }
-    if (doc["seconds_mask"].is<uint8_t>()) {
-        const auto seconds = static_cast<uint8_t>(doc["seconds_mask"].as<uint8_t>() & THEME_MASK_ALL);
-        secondsChanged = seconds != cfg.seconds_mask;
-        cfg.seconds_mask = seconds;
-    }
-    if (doc["brightness"].is<uint8_t>()) {
-        const uint8_t brightness = doc["brightness"].as<uint8_t>();
-        if (brightness > MAX_PERCENT) {
-            sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "brightness must be 0-100");
-            return;
-        }
-        cfg.brightness = brightness;
+    const uint8_t oldSeconds = cfg.seconds_mask;
+    cfg.seconds_mask = static_cast<uint8_t>((doc["seconds_mask"] | cfg.seconds_mask) & THEME_MASK_ALL);
+    if (!readPercent(doc, "brightness", cfg.brightness) ||
+        !readPercent(doc, "night_brightness", cfg.night_brightness)) {
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "brightness must be 0-100");
+        return;
     }
     if (doc["night_mode"].is<bool>()) {
         cfg.night_mode = doc["night_mode"].as<bool>();
@@ -449,14 +461,6 @@ void displayConfigSet(Webserver* webserver) {
     }
     if (doc["night_end"].is<const char*>()) {
         cfg.night_end = hhmmToMinutes(doc["night_end"].as<const char*>(), cfg.night_end);
-    }
-    if (doc["night_brightness"].is<uint8_t>()) {
-        const uint8_t nightBrightness = doc["night_brightness"].as<uint8_t>();
-        if (nightBrightness > MAX_PERCENT) {
-            sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "night_brightness must be 0-100");
-            return;
-        }
-        cfg.night_brightness = nightBrightness;
     }
     if (doc["rotation"].is<uint8_t>()) {
         const uint8_t rotation = doc["rotation"].as<uint8_t>();
@@ -480,11 +484,13 @@ void displayConfigSet(Webserver* webserver) {
         DisplayManager::getGfx()->setRotation(configManager.getLCDRotationSafe());
     }
 
+    const bool repaint = rotationChanged || cfg.seconds_mask != oldSeconds;
+
     // Avoid double-redrawing: switch theme only when requested, otherwise
     // repaint only if the rotation or the seconds display changed.
     if (themeChanged && cfg.theme != ScreenManager::activeTheme()) {
         ScreenManager::showTheme(cfg.theme);
-    } else if (rotationChanged || secondsChanged) {
+    } else if (repaint) {
         ScreenManager::settingsChanged();
     }
 

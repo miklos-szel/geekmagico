@@ -4,18 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Time — GeekMagicO</title>
-    <link rel="stylesheet" href="./css/pico.min.css" />
-    <link rel="stylesheet" href="./css/style.css" />
-    <script src="./js/utils.js"></script>
-    <script src="./js/alpinejs.min.js" defer></script>
-    <script src="./js/themeSwitcher.js"></script>
-    <script src="./js/pageHandlers.js"></script>
-    <script src="./js/main.js"></script>
+    <link rel="stylesheet" href="./css/pico.min.css?v=dev" />
+    <link rel="stylesheet" href="./css/style.css?v=dev" />
+    <script src="./js/utils.js?v=dev"></script>
+    <script src="./js/alpinejs.min.js?v=dev" defer></script>
+    <script src="./js/themeSwitcher.js?v=dev"></script>
+    <script src="./js/pageHandlers.js?v=dev"></script>
+    <script src="./js/main.js?v=dev"></script>
   </head>
   <body>
     <div id="nav-placeholder" data-page="time"></div>
     <main class="container">
       <section x-data="timePage()" x-init="init()">
+        <div class="gm-section gm-load-error" x-show="loadError" style="display: none" role="alert">
+          <span x-text="loadError"></span>
+          <button class="secondary" @click="load()">Retry</button>
+        </div>
+
+        <fieldset class="gm-form" :disabled="!ready">
         <div class="gm-section">
           <div class="gm-section-head">
             <h2>1. Time Zone</h2>
@@ -101,7 +107,7 @@
           <div class="gm-actions">
             <button class="gm-save" @click="saveTz()">Save Time Zone</button>
           </div>
-          <p class="gm-status" :class="tzOk ? 'is-ok' : 'is-err'" x-text="tzStatus"></p>
+          <p class="gm-status" role="status" :class="tzOk ? 'is-ok' : 'is-err'" x-text="tzStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -109,7 +115,7 @@
           <div class="gm-clock-preview-wrap">
             <div class="gm-clock-preview" aria-label="Live clock preview">
               <div class="gm-clock-digits">
-                <span :style="'color:' + cfg.hour_color" x-text="previewParts.hh"></span><span :style="'color:' + cfg.minute_color" x-text="previewParts.colon"></span><span :style="'color:' + cfg.minute_color" x-text="previewParts.mm"></span><span :style="'color:' + cfg.second_color + ';font-size:1.1rem'" x-text="previewParts.colon + previewParts.ss"></span>
+                <span :style="'color:' + cfg.hour_color" x-text="previewParts.hh"></span><span :style="'color:' + cfg.minute_color" x-text="previewParts.colon"></span><span :style="'color:' + cfg.minute_color" x-text="previewParts.mm"></span>
               </div>
               <div class="gm-clock-date" x-text="previewParts.date"></div>
               <div class="gm-clock-ampm" x-show="previewParts.ampm" x-text="previewParts.ampm"></div>
@@ -124,21 +130,16 @@
                 <label class="gm-inline-label" for="cs">Sec</label>
                 <input id="cs" type="color" x-model="cfg.second_color" />
               </div>
+              <p class="gm-hint">
+                White seconds, and white minutes on the Frame theme, take the colour of the weather.
+                Choose which themes show seconds under Settings.
+              </p>
 
               <div class="gm-row">
                 <label for="df">Date Format</label>
                 <select id="df" x-model="cfg.date_format">
-                  <option value="DD/MM/YYYY">DD/MM/YYYY</option>
-                  <option value="MM/DD/YYYY">MM/DD/YYYY</option>
-                  <option value="YYYY-MM-DD">YYYY-MM-DD</option>
-                </select>
-              </div>
-
-              <div class="gm-row">
-                <label for="font">Clock Font</label>
-                <select id="font" x-model.number="cfg.font">
-                  <option value="0">Default Big Font</option>
-                  <option value="1">Seven Segment (Vector)</option>
+                  <option value="DD/MM/YYYY">Day first (17 JUN)</option>
+                  <option value="MM/DD/YYYY">Month first (JUN 17)</option>
                 </select>
               </div>
 
@@ -158,7 +159,7 @@
           <div class="gm-actions" style="margin-top: 0.75rem">
             <button class="gm-save" @click="saveStyle()">Save Appearance</button>
           </div>
-          <p class="gm-status" :class="styleOk ? 'is-ok' : 'is-err'" x-text="styleStatus"></p>
+          <p class="gm-status" role="status" :class="styleOk ? 'is-ok' : 'is-err'" x-text="styleStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -194,8 +195,9 @@
               <span x-show="syncingNtp">Syncing…</span>
             </button>
           </div>
-          <p class="gm-status" :class="ntpOk ? 'is-ok' : 'is-err'" x-text="ntpStatus"></p>
+          <p class="gm-status" role="status" :class="ntpOk ? 'is-ok' : 'is-err'" x-text="ntpStatus"></p>
         </div>
+        </fieldset>
       </section>
       <footer id="footer-placeholder"></footer>
     </main>

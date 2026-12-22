@@ -37,6 +37,7 @@ static int constexpr HTTP_CODE_OK = 200;
  * @brief HTTP status code 400
  */
 static int constexpr HTTP_CODE_BAD_REQUEST = 400;
+static int constexpr HTTP_CODE_FORBIDDEN = 403;
 
 /**
  * @brief HTTP status code 404

@@ -4,18 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Weather — GeekMagicO</title>
-    <link rel="stylesheet" href="./css/pico.min.css" />
-    <link rel="stylesheet" href="./css/style.css" />
-    <script src="./js/utils.js"></script>
-    <script src="./js/alpinejs.min.js" defer></script>
-    <script src="./js/themeSwitcher.js"></script>
-    <script src="./js/pageHandlers.js"></script>
-    <script src="./js/main.js"></script>
+    <link rel="stylesheet" href="./css/pico.min.css?v=dev" />
+    <link rel="stylesheet" href="./css/style.css?v=dev" />
+    <script src="./js/utils.js?v=dev"></script>
+    <script src="./js/alpinejs.min.js?v=dev" defer></script>
+    <script src="./js/themeSwitcher.js?v=dev"></script>
+    <script src="./js/pageHandlers.js?v=dev"></script>
+    <script src="./js/main.js?v=dev"></script>
   </head>
   <body>
     <div id="nav-placeholder" data-page="weather"></div>
     <main class="container">
       <section x-data="weatherPage()" x-init="init()">
+        <div class="gm-section gm-load-error" x-show="loadError" style="display: none" role="alert">
+          <span x-text="loadError"></span>
+          <button class="secondary" @click="load()">Retry</button>
+        </div>
+
         <div class="gm-section" x-show="current">
           <div class="gm-section-head">
             <h2>Current Weather</h2>
@@ -69,9 +74,10 @@
               </div>
             </div>
           </template>
-          <p class="gm-status" :class="refreshOk ? 'is-ok' : 'is-err'" x-text="refreshStatus"></p>
+          <p class="gm-status" role="status" :class="refreshOk ? 'is-ok' : 'is-err'" x-text="refreshStatus"></p>
         </div>
 
+        <fieldset class="gm-form" :disabled="!ready">
         <div class="gm-section">
           <h2>1. City Location</h2>
           <div class="gm-row">
@@ -93,7 +99,7 @@
           <div class="gm-actions">
             <button class="gm-save" @click="saveCity()">Save</button>
           </div>
-          <p class="gm-status" :class="cityOk ? 'is-ok' : 'is-err'" x-text="cityStatus"></p>
+          <p class="gm-status" role="status" :class="cityOk ? 'is-ok' : 'is-err'" x-text="cityStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -126,7 +132,7 @@
           <div class="gm-actions">
             <button class="gm-save" @click="saveUnits()">Save</button>
           </div>
-          <p class="gm-status" :class="unitOk ? 'is-ok' : 'is-err'" x-text="unitStatus"></p>
+          <p class="gm-status" role="status" :class="unitOk ? 'is-ok' : 'is-err'" x-text="unitStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -142,7 +148,7 @@
           <div class="gm-actions">
             <button class="gm-save" @click="saveInterval()">Save</button>
           </div>
-          <p class="gm-status" :class="intervalOk ? 'is-ok' : 'is-err'" x-text="intervalStatus"></p>
+          <p class="gm-status" role="status" :class="intervalOk ? 'is-ok' : 'is-err'" x-text="intervalStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -173,7 +179,7 @@
             <button class="gm-save" @click="saveKey()">Save Key</button>
             <button class="contrast" x-show="apiKeySet" @click="clearKey()">Clear Key</button>
           </div>
-          <p class="gm-status" :class="keyOk ? 'is-ok' : 'is-err'" x-text="keyStatus"></p>
+          <p class="gm-status" role="status" :class="keyOk ? 'is-ok' : 'is-err'" x-text="keyStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -202,8 +208,9 @@
             <button class="gm-save" @click="saveForecastKey()">Save Key</button>
             <button class="contrast" x-show="forecastKeySet" @click="clearForecastKey()">Clear Key</button>
           </div>
-          <p class="gm-status" :class="forecastKeyOk ? 'is-ok' : 'is-err'" x-text="forecastKeyStatus"></p>
+          <p class="gm-status" role="status" :class="forecastKeyOk ? 'is-ok' : 'is-err'" x-text="forecastKeyStatus"></p>
         </div>
+        </fieldset>
       </section>
       <footer id="footer-placeholder"></footer>
     </main>

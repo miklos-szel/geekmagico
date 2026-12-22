@@ -238,6 +238,7 @@ void WeatherClockBase::tick() {
  *
  * @return true when the panel shows something else
  */
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static): it writes _fields
 auto WeatherClockBase::changed(size_t field, const String& value) -> bool {
     // An empty cache means "nothing painted yet", so it must never match.
     const String key = String('=') + value;

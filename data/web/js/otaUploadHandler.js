@@ -413,7 +413,13 @@ function otaUploadHandler() {
         if (ok) {
           this.progress = 100;
           this.etaText = "";
-          this.uploadMessage = (data.message || "Update OK") + " — rebooting…";
+          this.uploadMessage =
+            (data.message || "Update OK") + " — restarting, this page reloads when the device is back.";
+          waitForDevice().then((back) => {
+            if (back) return;
+            this.uploadOk = false;
+            this.uploadMessage = "The device has not come back at this address. Check its screen for the IP.";
+          });
         } else {
           this.etaText = "";
           this.uploadMessage =

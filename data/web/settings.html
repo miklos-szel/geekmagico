@@ -4,19 +4,25 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Settings — GeekMagicO</title>
-    <link rel="stylesheet" href="./css/pico.min.css" />
-    <link rel="stylesheet" href="./css/style.css" />
-    <script src="./js/utils.js"></script>
-    <script src="./js/alpinejs.min.js" defer></script>
-    <script src="./js/themeSwitcher.js"></script>
-    <script src="./js/pageHandlers.js"></script>
-    <script src="./js/otaUploadHandler.js"></script>
-    <script src="./js/main.js"></script>
+    <link rel="stylesheet" href="./css/pico.min.css?v=dev" />
+    <link rel="stylesheet" href="./css/style.css?v=dev" />
+    <script src="./js/utils.js?v=dev"></script>
+    <script src="./js/alpinejs.min.js?v=dev" defer></script>
+    <script src="./js/themeSwitcher.js?v=dev"></script>
+    <script src="./js/pageHandlers.js?v=dev"></script>
+    <script src="./js/otaUploadHandler.js?v=dev"></script>
+    <script src="./js/main.js?v=dev"></script>
   </head>
   <body>
     <div id="nav-placeholder" data-page="settings"></div>
     <main class="container">
       <section x-data="settingsPage()" x-init="init()">
+        <div class="gm-section gm-load-error" x-show="loadError" style="display: none" role="alert">
+          <span x-text="loadError"></span>
+          <button class="secondary" @click="retry()">Retry</button>
+        </div>
+
+        <fieldset class="gm-form" :disabled="!ready">
         <div class="gm-section">
           <div class="gm-section-head">
             <h2>1. Display Theme</h2>
@@ -34,7 +40,16 @@
               ></button>
             </template>
           </div>
-          <p class="gm-status" :class="themeOk ? 'is-ok' : 'is-err'" x-text="themeStatus"></p>
+          <div class="gm-row">
+            <span>Show seconds on</span>
+            <template x-for="(name, i) in themes" :key="i">
+              <label class="gm-inline-label" x-show="hasSeconds(name)">
+                <input type="checkbox" x-model="seconds[i]" @change="saveSeconds()" />
+                <span x-text="name.replace('Weather Clock ', '')"></span>
+              </label>
+            </template>
+          </div>
+          <p class="gm-status" role="status" :class="themeOk ? 'is-ok' : 'is-err'" x-text="themeStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -50,16 +65,16 @@
           <div class="gm-row">
             <label for="asw" class="gm-inline-label">
               <input id="asw" type="checkbox" x-model="cfg.auto_switch" />
-              Enable rotation
+              Switch automatically
             </label>
             <label for="asi" class="gm-inline-label">Interval (s):</label>
             <input id="asi" type="number" min="3" max="3600" x-model="cfg.auto_switch_interval_s" />
           </div>
           <p class="gm-hint">Tick at least two themes to cycle between them.</p>
           <div class="gm-actions">
-            <button class="gm-save" @click="saveSwitch()">Save Rotation</button>
+            <button class="gm-save" @click="saveSwitch()">Save Auto Switch</button>
           </div>
-          <p class="gm-status" :class="switchOk ? 'is-ok' : 'is-err'" x-text="switchStatus"></p>
+          <p class="gm-status" role="status" :class="switchOk ? 'is-ok' : 'is-err'" x-text="switchStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -78,7 +93,7 @@
             <strong x-text="cfg.brightness + '%'"></strong>
             <button class="gm-save" @click="saveBrightness()">Apply</button>
           </div>
-          <p class="gm-status" :class="brightnessOk ? 'is-ok' : 'is-err'" x-text="brightnessStatus"></p>
+          <p class="gm-status" role="status" :class="brightnessOk ? 'is-ok' : 'is-err'" x-text="brightnessStatus"></p>
 
           <hr style="margin: 0.9rem 0; border-color: var(--gm-card-border)" />
 
@@ -93,7 +108,7 @@
             <label for="ns">Schedule</label>
             <input id="ns" type="time" x-model="cfg.night_start" />
             <span>to</span>
-            <input id="ne" type="time" x-model="cfg.night_end" />
+            <input id="ne" type="time" aria-label="Night mode ends" x-model="cfg.night_end" />
           </div>
           <div class="gm-row">
             <label for="nb">Night Brightness</label>
@@ -106,7 +121,7 @@
           <div class="gm-actions">
             <button class="gm-save" @click="saveNight()">Save Night Mode</button>
           </div>
-          <p class="gm-status" :class="nightOk ? 'is-ok' : 'is-err'" x-text="nightStatus"></p>
+          <p class="gm-status" role="status" :class="nightOk ? 'is-ok' : 'is-err'" x-text="nightStatus"></p>
         </div>
 
         <div class="gm-section">
@@ -125,10 +140,13 @@
             </select>
           </div>
           <div class="gm-actions">
-            <button class="gm-save" @click="saveRotation()">Save Rotation</button>
+            <button class="gm-save" @click="saveRotation()">Save Orientation</button>
           </div>
-          <p class="gm-status" :class="rotationOk ? 'is-ok' : 'is-err'" x-text="rotationStatus"></p>
+          <p class="gm-status" role="status" :class="rotationOk ? 'is-ok' : 'is-err'" x-text="rotationStatus"></p>
         </div>
+
+        <fieldset class="gm-form" :disabled="!webReady">
+        </fieldset>
 
         <div class="gm-section">
           <div class="gm-section-head">
@@ -175,8 +193,9 @@
           <div class="gm-actions">
             <button class="gm-save" @click="saveWeb()">Save Security</button>
           </div>
-          <p class="gm-status" :class="webOk ? 'is-ok' : 'is-err'" x-text="webStatus"></p>
+          <p class="gm-status" role="status" :class="webOk ? 'is-ok' : 'is-err'" x-text="webStatus"></p>
         </div>
+        </fieldset>
 
         <div class="gm-section">
           <h2>6. Firmware &amp; Filesystem OTA Update</h2>
@@ -215,7 +234,7 @@
               Your browser downloads the image from the URL (manifest JSON or direct CORS-enabled
               <code>.bin</code>) and streams it to the device with MD5 verification.
             </p>
-            <p class="gm-status" :class="checkOk ? 'is-ok' : 'is-err'" x-text="checkMessage"></p>
+            <p class="gm-status" role="status" :class="checkOk ? 'is-ok' : 'is-err'" x-text="checkMessage"></p>
 
             <template x-if="manifest">
               <div class="gm-ota-card">
@@ -304,7 +323,7 @@
                 </div>
               </div>
             </template>
-            <p class="gm-status" :class="uploadOk ? 'is-ok' : 'is-err'" x-text="uploadMessage"></p>
+            <p class="gm-status" role="status" :class="uploadOk ? 'is-ok' : 'is-err'" x-text="uploadMessage"></p>
           </div>
         </div>
 
@@ -353,7 +372,7 @@
             <button class="secondary" @click="reboot()">Reboot</button>
             <button class="contrast" @click="factoryReset()">Factory Reset</button>
           </div>
-          <p class="gm-status" :class="resetOk ? 'is-ok' : 'is-err'" x-text="resetStatus"></p>
+          <p class="gm-status" role="status" :class="resetOk ? 'is-ok' : 'is-err'" x-text="resetStatus"></p>
         </div>
       </section>
       <footer id="footer-placeholder"></footer>

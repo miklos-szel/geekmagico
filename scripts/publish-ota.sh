@@ -70,6 +70,10 @@ if [[ "${BUILD}" -eq 1 ]]; then
   trap 'rm -rf "${STAGE}"' EXIT
   cp -R data/. "${STAGE}/"
   rm -f "${STAGE}/config.json"
+  # Browsers cache assets by this version, see registerGenericStaticFallback().
+  ASSET_VERSION="$(git describe --tags --match 'v*-geekmagico' --dirty=-dev --always)"
+  sed -i.bak "s/?v=dev\"/?v=${ASSET_VERSION}\"/g" "${STAGE}"/web/*.html
+  rm -f "${STAGE}"/web/*.bak
   PLATFORMIO_DATA_DIR="${STAGE}" "${PIO_BIN}" run --target buildfs
   mkdir -p "${BUILD_DIR}"
   cp "${PIO_DIR}/firmware.bin" "${BUILD_DIR}/firmware.bin"

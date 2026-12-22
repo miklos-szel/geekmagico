@@ -95,7 +95,7 @@ void decodeRow(GlyphCursor& glyph, const std::array<uint16_t, LEVELS>& shades, c
         }
         --glyph.run;
 
-        const int16_t pixel = static_cast<int16_t>(glyph.left + column - slot.x);
+        const auto pixel = static_cast<int16_t>(glyph.left + column - slot.x);
         if (visible && glyph.level != 0 && pixel >= 0 && pixel < slot.width) {
             line.at(static_cast<size_t>(pixel)) = shades.at(glyph.level);
         }

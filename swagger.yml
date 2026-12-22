@@ -916,6 +916,8 @@ paths:
               properties:
                 theme:
                   type: "integer"
+                seconds_mask:
+                  type: "integer"
                 brightness:
                   type: "integer"
                 night_mode:

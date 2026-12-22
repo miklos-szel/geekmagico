@@ -106,6 +106,9 @@ auto Webserver::beginFS(bool formatIfFailed) -> bool {
  */
 void Webserver::begin() {
     Logger::info("Starting webserver", "Webserver");
+
+    // Only headers asked for up front are kept; the API checks this one.
+    _server.collectHeaders("Origin");
     _server.begin();
 }
 // NOLINTEND(readability-convert-member-functions-to-static)
@@ -372,15 +375,6 @@ void Webserver::registerGenericStaticFallback(  // NOLINT(readability-convert-me
     }
 
     _server.onNotFound([this, basePath, excludeRoot]() {
-        if (_server.method() == HTTP_OPTIONS) {
-            _server.sendHeader("Access-Control-Allow-Origin", "*");
-            _server.sendHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-            _server.sendHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-            _server.sendHeader("Access-Control-Max-Age", "3600");
-            _server.send(HTTP_CODE_OK);
-            return;
-        }
-
         if (_server.method() != HTTP_GET) {
             _server.send(HTTP_CODE_NOT_FOUND, "text/plain", "Not found");
             return;
@@ -415,21 +409,27 @@ void Webserver::registerGenericStaticFallback(  // NOLINT(readability-convert-me
             return;
         }
 
-        if (!LittleFS.exists(fsPath)) {
+        // The vendored libraries are stored compressed; streamFile() adds the
+        // matching Content-Encoding when it sees the .gz name.
+        const char* contentType = guessContentTypeC(fsPath);
+        File f = LittleFS.open(fsPath, "r");
+        if (!f) {
+            f = LittleFS.open(String(fsPath) + ".gz", "r");
+        }
+        if (!f) {
             _server.send(HTTP_CODE_NOT_FOUND, "text/plain", "Not found");
             return;
         }
 
-        File f = LittleFS.open(fsPath, "r");
-        if (!f) {
-            _server.send(HTTP_CODE_INTERNAL_ERROR, "text/plain", "Open failed");
-            return;
-        }
-
-        _server.sendHeader("Cache-Control", "public, max-age=86400");
+        // Pages link their assets with ?v=<release>, so those can be kept for
+        // good while the pages themselves are always fetched. Without that a
+        // browser goes on showing the previous UI after an update.
+        const String& version = _server.arg("v");
+        const bool versioned = !version.isEmpty() && version != "dev";
+        _server.sendHeader("Cache-Control", versioned ? "public, max-age=31536000, immutable" : "no-cache");
 
         _server.setContentLength(f.size());
-        _server.streamFile(f, guessContentTypeC(fsPath));
+        _server.streamFile(f, contentType);
         f.close();
 
         if (LOG_STATIC_HIT_INFO) {

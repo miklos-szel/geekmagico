@@ -44,7 +44,7 @@ constexpr const char* TAG = "API::Files";
 constexpr size_t FREE_SPACE_SLACK = 8192;
 
 File uploadFile;
-bool uploadFailed = false;
+bool uploadFailed = true;  // Until a file part arrives and is written
 bool uploadAuthFailed = false;
 String uploadPath;
 String uploadMessage;
@@ -134,7 +134,6 @@ void filesRaw(Webserver* webserver) {
     lower.toLowerCase();
     const char* contentType = lower.endsWith(".gif") ? "image/gif" : "image/jpeg";
 
-    setCorsHeaders(webserver);
     webserver->raw().sendHeader("Cache-Control", "private, max-age=300");
     webserver->raw().setContentLength(file.size());
     webserver->raw().streamFile(file, contentType);
@@ -367,6 +366,7 @@ void filesUploadDone(Webserver* webserver) {
                    uploadMessage.isEmpty() ? "Upload failed" : uploadMessage.c_str());
         return;
     }
+    uploadFailed = true;
 
     JsonDocument doc;
     doc["status"] = "ok";
