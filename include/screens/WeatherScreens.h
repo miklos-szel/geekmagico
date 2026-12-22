@@ -24,95 +24,134 @@
 #define SCREENS_WEATHERSCREENS_H
 
 #include <Arduino.h>
+#include <array>
 
+#include "config/Settings.h"
+#include "display/SmoothFont.h"
 #include "screens/Screen.h"
 #include "time/TimeService.h"
 #include "weather/WeatherClient.h"
 
 /**
- * @brief Clock with today's conditions and a per-condition weather icon
+ * @brief Everything the weather clocks have in common
+ *
+ * Each value on screen is a field that owns a fixed slot. A field is repainted
+ * when its text changes and at no other time, which keeps the panel still
+ * between minutes. The accent colour follows the weather; when it changes,
+ * every field is repainted in place.
  */
-class WeatherClockScreen : public Screen {
+class WeatherClockBase : public Screen {
    public:
     void enter() override;
     void tick() override;
 
-    auto needsWeather() const -> bool override { return true; }
-    auto name() const -> const char* override { return "Weather Clock Today"; }
+   protected:
+    static constexpr size_t FIELD_COUNT = 16;
+
+    /** @brief Where and how a theme shows HH:MM */
+    struct ClockStyle {
+        const SmoothFont* font;
+        TextSlot slot;
+        SlotAlign align;
+        uint8_t colonGap;
+        uint8_t dotRadius;
+        int16_t upperDotY;
+        int16_t lowerDotY;
+        bool minutesInAccent;
+    };
+
+    /** @brief Paint what never changes; the panel has just been cleared */
+    virtual void paintChrome() = 0;
+
+    /** @brief Repaint every field whose value changed */
+    virtual void paintFields(const LocalTime& local, const WeatherNow& weather) = 0;
+
+    /** @brief Show the seconds from `from` up to `until`, or hide them when `lit` is false */
+    virtual void paintSeconds(uint8_t from, uint8_t until, bool lit) = 0;
+
+    virtual auto themeId() const -> uint8_t = 0;
+
+    auto changed(size_t field, const String& value) -> bool;
+    auto accent() const -> uint16_t { return _accent; }
+    auto secondsColor() const -> uint16_t;
+
+    void paintClock(size_t field, const ClockStyle& style, const LocalTime& local);
+    void paintIcon(size_t field, int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, bool night,
+                   uint16_t background);
+    void paintTemperature(size_t field, const SmoothFont& font, const TextSlot& slot, const WeatherNow& weather,
+                          uint16_t background);
+    void paintText(size_t field, const SmoothFont& font, const TextSlot& slot, const String& text, uint16_t color,
+                   SlotAlign align, uint16_t background);
+    void paintDate(size_t field, const TextSlot& slot, const LocalTime& local, uint16_t color, SlotAlign align);
+    void paintStaleMark(size_t field, int16_t xPos, int16_t yPos);
+    void paintSecondsBar(int16_t xPos, int16_t yPos, int16_t width, int16_t height, uint8_t from, uint8_t until,
+                         bool lit) const;
 
    private:
-    String _hourCache;
-    String _minuteCache;
-    String _ampmCache;
-    String _dateCache;
-    String _tempCache;
-    String _conditionCache;
-    String _detailCache;
-    String _noDataCache;
-    bool _lastColonVisible = true;
-    bool _colonPainted = false;
-
-    // Condition the icon currently shows. 0xFF forces a repaint next tick.
-    uint8_t _iconCondition = 0xFF;
+    std::array<String, FIELD_COUNT> _fields;
+    uint16_t _accent = 0;
+    int16_t _colonX = 0;
+    uint8_t _colonState = 0;
+    uint8_t _secondsShown = 0;
 };
 
 /**
- * @brief Multi-day forecast columns
+ * @brief Large clock over a weather card and three tiles
  */
-class WeatherForecastScreen : public Screen {
+class ClockProScreen : public WeatherClockBase {
    public:
-    void enter() override;
-    void tick() override;
-
-    auto needsWeather() const -> bool override { return true; }
-    auto needsForecast() const -> bool override { return true; }
-    auto name() const -> const char* override { return "Weather Forecast"; }
-
-   private:
-    static constexpr uint32_t REFRESH_INTERVAL_MS = 1800000UL;
-    static constexpr uint32_t RETRY_INTERVAL_MS = 60000UL;
-
-    uint32_t _lastFetchMs = 0;
-    uint32_t _lastAttemptMs = 0;
-    bool _fetched = false;
-    String _headerCache;
-    std::array<String, FORECAST_DAYS> _labelCache;
-    std::array<String, FORECAST_DAYS> _rangeCache;
-    std::array<uint8_t, FORECAST_DAYS> _conditionCache{};
-};
-
-/**
- * @brief Upgraded Weather Clock with large rounded-segment clock (no seconds),
- *        condition-reactive accents, size-2+ typography, drawn degree symbol,
- *        and humidity/wind telemetry pills
- */
-class WeatherClockProScreen : public Screen {
-   public:
-    void enter() override;
-    void tick() override;
-
-    auto needsWeather() const -> bool override { return true; }
     auto name() const -> const char* override { return "Weather Clock Pro"; }
 
+   protected:
+    void paintChrome() override;
+    void paintFields(const LocalTime& local, const WeatherNow& weather) override;
+    void paintSeconds(uint8_t from, uint8_t until, bool lit) override;
+    auto themeId() const -> uint8_t override { return THEME_CLOCK_PRO; }
+};
+
+/**
+ * @brief Clock, current weather and a three-day forecast strip
+ */
+class ClockForecastScreen : public WeatherClockBase {
+   public:
+    auto name() const -> const char* override { return "Weather Clock Forecast"; }
+
+   protected:
+    void paintChrome() override;
+    void paintFields(const LocalTime& local, const WeatherNow& weather) override;
+    void paintSeconds(uint8_t from, uint8_t until, bool lit) override;
+    auto themeId() const -> uint8_t override { return THEME_CLOCK_FORECAST; }
+
    private:
-    void paintChrome(uint16_t accent);
-    void paintClock(const LocalTime& local, uint16_t accent);
-    void paintWeather(const WeatherNow& weather, uint16_t accent);
+    void paintDay(uint8_t index, const LocalTime& local);
+};
 
-    std::array<uint8_t, 4> _lastDigits{};
-    bool _lastColonVisible = true;
-    bool _colonPainted = false;
-    uint16_t _accentCache = 0;
-    uint8_t _iconCondition = 0xFF;
+/**
+ * @brief Clock whose seconds run around the edge of the panel
+ */
+class ClockFrameScreen : public WeatherClockBase {
+   public:
+    auto name() const -> const char* override { return "Weather Clock Frame"; }
 
-    String _dateCache;
-    String _modeCache;
-    String _tempCache;
-    String _conditionCache;
-    String _feelsCache;
-    String _humCache;
-    String _windValCache;
-    String _noDataCache;
+   protected:
+    void paintChrome() override;
+    void paintFields(const LocalTime& local, const WeatherNow& weather) override;
+    void paintSeconds(uint8_t from, uint8_t until, bool lit) override;
+    auto themeId() const -> uint8_t override { return THEME_CLOCK_FRAME; }
+};
+
+/**
+ * @brief Light digits and only the essentials
+ */
+class ClockMinimalScreen : public WeatherClockBase {
+   public:
+    auto name() const -> const char* override { return "Weather Clock Minimal"; }
+
+   protected:
+    void paintChrome() override;
+    void paintFields(const LocalTime& local, const WeatherNow& weather) override;
+    void paintSeconds(uint8_t from, uint8_t until, bool lit) override;
+    auto themeId() const -> uint8_t override { return THEME_CLOCK_MINIMAL; }
 };
 
 #endif  // SCREENS_WEATHERSCREENS_H

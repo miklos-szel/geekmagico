@@ -40,17 +40,19 @@ constexpr uint32_t TICK_INTERVAL_MS = 200;
 constexpr uint32_t MS_PER_SECOND = 1000;
 
 // Statically allocated to avoid heap churn on a constrained ESP8266.
-WeatherClockScreen weatherClock;
-WeatherForecastScreen weatherForecast;
-WeatherClockProScreen weatherClockPro;
+ClockProScreen clockPro;
+ClockForecastScreen clockForecast;
 PhotoAlbumScreen photoAlbum;
+ClockFrameScreen clockFrame;
+ClockMinimalScreen clockMinimal;
 
 // Indexed by ThemeId.
 const std::array<Screen*, THEME_COUNT> SCREENS = {
-    &weatherClock,     // THEME_WEATHER_CLOCK
-    &weatherForecast,  // THEME_WEATHER_FORECAST
-    &photoAlbum,       // THEME_PHOTO_ALBUM
-    &weatherClockPro,  // THEME_WEATHER_CLOCK_PRO
+    &clockPro,       // THEME_CLOCK_PRO
+    &clockForecast,  // THEME_CLOCK_FORECAST
+    &photoAlbum,     // THEME_PHOTO_ALBUM
+    &clockFrame,     // THEME_CLOCK_FRAME
+    &clockMinimal,   // THEME_CLOCK_MINIMAL
 };
 
 uint8_t activeIndex = 0;

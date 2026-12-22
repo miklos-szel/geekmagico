@@ -264,49 +264,77 @@ auto main(int argc, char** argv) -> int {
     pictureDir = argv[2];
     outDir = argv[3];
 
-    WeatherClockScreen today;
-    WeatherForecastScreen forecast;
-    WeatherClockProScreen pro;
+    ClockProScreen pro;
+    ClockForecastScreen forecast;
+    ClockFrameScreen frame;
+    ClockMinimalScreen minimal;
     PhotoAlbumScreen album;
+    const std::array<std::pair<Screen*, std::string>, 4> clocks = {{{&pro, "weather-clock-pro"},
+                                                                    {&forecast, "weather-clock-forecast"},
+                                                                    {&frame, "weather-clock-frame"},
+                                                                    {&minimal, "weather-clock-minimal"}}};
 
     Settings& cfg = configManager.settings;
     cfg.city = "Vienna";
     cfg.time.tz_mode = "manual";
-    cfg.time.second_color = 0xFD20;
+    const uint8_t defaultSeconds = cfg.display.seconds_mask;
 
     const Reading sunny = {24, 25, 48, 11, 113, false};
     const Reading night = {16, 15, 67, 6, 113, true};
     const Reading rain = {13, 11, 88, 27, 302, false};
+    const Reading arctic = {-24, -31, 100, 104, 116, false};
 
     setClock(10, 8, 36);
-    render(pro, "weather-clock-pro-no-data");
-
+    for (const auto& [screen, name] : clocks) {
+        render(*screen, name + "-no-data");
+    }
     setWeather(sunny);
-    render(today, "weather-clock-today");
-    render(forecast, "weather-forecast");
-    render(pro, "weather-clock-pro");
-
-    setClock(10, 8, 37);
-    reportTick(pro, "next second");
-    setClock(10, 9, 0);
-    reportTick(pro, "next minute");
-    checkIncremental(pro, "minute change");
-
-    setClock(17, 42, 12);
-    setWeather(rain);
-    checkIncremental(pro, "weather change");
-    render(pro, "weather-clock-pro-rain");
-
-    setClock(21, 30, 48);
-    setWeather(night);
-    checkIncremental(pro, "nightfall");
-    render(pro, "weather-clock-pro-night");
-
-    cfg.time.format12h = true;
-    render(pro, "weather-clock-pro-12h");
-    cfg.time.format12h = false;
-
+    for (const auto& [screen, name] : clocks) {
+        render(*screen, name);
+    }
     render(album, "photo-album");
+
+    setWeather(rain);
+    setClock(17, 42, 12);
+    for (const auto& [screen, name] : clocks) {
+        render(*screen, name + "-rain");
+    }
+    setWeather(night);
+    setClock(21, 30, 48);
+    for (const auto& [screen, name] : clocks) {
+        render(*screen, name + "-night");
+    }
+
+    // Everything on, with the widest values, then walk one screen through a
+    // sequence of changes and compare it with a fresh paint after each.
+    cfg.display.seconds_mask = 0xFF;
+    for (const auto& [screen, name] : clocks) {
+        printf("%s\n", name.c_str());
+        cfg.time.format12h = false;
+        setWeather(sunny);
+        setClock(20, 8, 58);
+        screen->enter();
+        screen->tick();
+        setClock(20, 8, 59);
+        reportTick(*screen, "next second");
+        setClock(20, 9, 0);
+        reportTick(*screen, "next minute");
+        checkIncremental(*screen, "minute change");
+        setWeather(arctic);
+        setClock(0, 0, 30);
+        checkIncremental(*screen, "extreme cold at midnight");
+        savePng(name + "-extreme");
+        wifiUp = false;
+        checkIncremental(*screen, "WiFi loss");
+        wifiUp = true;
+        setWeather(night);
+        setClock(21, 5, 10);
+        checkIncremental(*screen, "nightfall");
+        cfg.time.format12h = true;
+        render(*screen, name + "-12h-seconds");
+    }
+    cfg.time.format12h = false;
+    cfg.display.seconds_mask = defaultSeconds;
 
     return staleFound ? 1 : 0;
 }

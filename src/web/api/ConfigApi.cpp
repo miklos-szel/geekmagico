@@ -377,6 +377,7 @@ void displayConfigGet(Webserver* webserver) {
     doc["auto_switch"] = cfg.auto_switch;
     doc["auto_switch_interval_s"] = cfg.auto_switch_interval_s;
     doc["auto_switch_mask"] = cfg.auto_switch_mask;
+    doc["seconds_mask"] = cfg.seconds_mask;
     doc["brightness"] = cfg.brightness;
     doc["night_mode"] = cfg.night_mode;
     doc["night_start"] = minutesToHhmm(cfg.night_start);
@@ -405,6 +406,7 @@ void displayConfigSet(Webserver* webserver) {
 
     DisplaySettings& cfg = configManager.settings.display;
     bool rotationChanged = false;
+    bool secondsChanged = false;
     bool themeChanged = false;
 
     if (doc["theme"].is<uint8_t>()) {
@@ -425,6 +427,11 @@ void displayConfigSet(Webserver* webserver) {
     }
     if (doc["auto_switch_mask"].is<uint8_t>()) {
         cfg.auto_switch_mask = static_cast<uint8_t>(doc["auto_switch_mask"].as<uint8_t>() & THEME_MASK_ALL);
+    }
+    if (doc["seconds_mask"].is<uint8_t>()) {
+        const auto seconds = static_cast<uint8_t>(doc["seconds_mask"].as<uint8_t>() & THEME_MASK_ALL);
+        secondsChanged = seconds != cfg.seconds_mask;
+        cfg.seconds_mask = seconds;
     }
     if (doc["brightness"].is<uint8_t>()) {
         const uint8_t brightness = doc["brightness"].as<uint8_t>();
@@ -474,10 +481,10 @@ void displayConfigSet(Webserver* webserver) {
     }
 
     // Avoid double-redrawing: switch theme only when requested, otherwise
-    // repaint only if rotation changed.
+    // repaint only if the rotation or the seconds display changed.
     if (themeChanged && cfg.theme != ScreenManager::activeTheme()) {
         ScreenManager::showTheme(cfg.theme);
-    } else if (rotationChanged) {
+    } else if (rotationChanged || secondsChanged) {
         ScreenManager::settingsChanged();
     }
 
@@ -670,7 +677,7 @@ void registerConfigApi(Webserver* webserver) {
     webserver->raw().on("/api/v1/display/config", HTTP_GET, [webserver]() { displayConfigGet(webserver); });
 
     // @openapi {post} /display/config version=v1 group=Display summary="Set display settings" requiresAuth=true
-    // requestBody=application/json requestBodySchema=theme:integer?,brightness:integer?,night_mode:boolean?
+    // requestBody=application/json requestBodySchema=theme:integer?,seconds_mask:integer?,brightness:integer?,night_mode:boolean?
     // responses=200:application/json,400:application/json,401:application/json
     webserver->raw().on("/api/v1/display/config", HTTP_POST, [webserver]() { displayConfigSet(webserver); });
 

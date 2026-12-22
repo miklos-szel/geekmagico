@@ -48,6 +48,8 @@ constexpr uint32_t MS_PER_MINUTE = 60000UL;
 constexpr uint16_t MIN_INTERVAL_KEYLESS_MIN = 30;
 constexpr uint16_t MIN_INTERVAL_KEYED_MIN = 1;
 constexpr uint32_t RETRY_DELAY_MS = 60000UL;
+constexpr uint32_t FORECAST_REFRESH_MS = 60UL * MS_PER_MINUTE;
+constexpr uint32_t STALE_GRACE_MS = 5UL * MS_PER_MINUTE;
 constexpr int32_t TZ_OFFSET_ABSENT = INT32_MIN;
 
 // Bounds of the "it is daytime" band for the clock fallback in
@@ -83,6 +85,9 @@ WeatherProviderId activeProvider = WX_PROVIDER_NONE;
 String statusMessage = "not started";
 uint32_t lastSuccessAtMs = 0;
 uint32_t nextAttemptAtMs = 0;
+uint32_t forecastAtMs = 0;
+uint32_t forecastAttemptAtMs = 0;
+bool forecastAttempted = false;
 
 /**
  * @brief Whether the configured city looks like a numeric OpenWeatherMap id
@@ -515,6 +520,7 @@ auto WeatherClient::refreshNow() -> bool {
     currentWeather = fetched;
     if (!keyed && keylessForecast.valid) {
         currentForecast = keylessForecast;
+        forecastAtMs = millis();
     }
     activeProvider = keyed ? WX_PROVIDER_OWM : WX_PROVIDER_KEYLESS;
     lastSuccessAtMs = millis();
@@ -538,8 +544,8 @@ auto WeatherClient::refreshNow() -> bool {
 /**
  * @brief Fetch the multi-day forecast
  *
- * Deliberately separate from the current-conditions fetch and only called by
- * the forecast screen, so the extra request and parse cost nothing when that
+ * Deliberately separate from the current-conditions fetch and only called
+ * through ensureForecast(), so the extra request and parse cost nothing when that
  * screen is not being shown.
  *
  * @return true on success
@@ -656,9 +662,38 @@ auto WeatherClient::refreshForecast() -> bool {
     }
 
     currentForecast = fetched;
+    forecastAtMs = millis();
     statusMessage = "ok";
 
     return true;
+}
+
+/**
+ * @brief Fetch the forecast when a screen showing it finds it missing or old
+ *
+ * Waits for a first reading, so a wrong city is not looked up twice. The
+ * keyless provider delivers the forecast with every reading, so only keyed
+ * installs refresh it from here.
+ *
+ * @return void
+ */
+void WeatherClient::ensureForecast() {
+    if (!currentWeather.valid || !WiFiManager::isConnected()) {
+        return;
+    }
+
+    const uint32_t nowMs = millis();
+    if (currentForecast.valid &&
+        (activeProvider == WX_PROVIDER_KEYLESS || (nowMs - forecastAtMs) < FORECAST_REFRESH_MS)) {
+        return;
+    }
+    if (forecastAttempted && (nowMs - forecastAttemptAtMs) < RETRY_DELAY_MS) {
+        return;
+    }
+
+    forecastAttempted = true;
+    forecastAttemptAtMs = nowMs;
+    WeatherClient::refreshForecast();
 }
 
 /**
@@ -666,7 +701,10 @@ auto WeatherClient::refreshForecast() -> bool {
  *
  * @return void
  */
-void WeatherClient::invalidateForecast() { currentForecast = WeatherForecast{}; }
+void WeatherClient::invalidateForecast() {
+    currentForecast = WeatherForecast{};
+    forecastAttempted = false;
+}
 
 /**
  * @brief Most recent current-conditions reading
@@ -697,11 +735,16 @@ auto WeatherClient::providerInUse() -> WeatherProviderId { return activeProvider
 auto WeatherClient::lastStatus() -> String { return statusMessage; }
 
 /**
- * @brief millis() timestamp of the last successful fetch
+ * @brief Whether the reading on screen can no longer be trusted as current
  *
- * @return The timestamp, 0 when nothing has succeeded yet
+ * True once two refreshes in a row have been missed, or as soon as WiFi drops.
+ *
+ * @return true when there is a reading but it is out of date
  */
-auto WeatherClient::lastSuccessMs() -> uint32_t { return lastSuccessAtMs; }
+auto WeatherClient::isStale() -> bool {
+    return currentWeather.valid && (!WiFiManager::isConnected() ||
+                                    (millis() - lastSuccessAtMs) > ((2 * effectiveIntervalMs()) + STALE_GRACE_MS));
+}
 
 /**
  * @brief Short label for a condition

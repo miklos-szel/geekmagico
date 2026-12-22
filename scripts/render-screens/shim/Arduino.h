@@ -40,6 +40,7 @@
 #define F(text) (text)
 #define strncpy_P strncpy
 #define memcpy_P memcpy
+#define pgm_read_byte(addr) (*reinterpret_cast<const unsigned char*>(addr))
 #define pgm_read_ptr(addr) (*reinterpret_cast<const void* const*>(addr))
 #define IRAM_ATTR
 

@@ -30,7 +30,7 @@
 /**
  * @brief Number of selectable display themes
  */
-static constexpr uint8_t THEME_COUNT = 4;
+static constexpr uint8_t THEME_COUNT = 5;
 
 /**
  * @brief Accepted range for a UTC offset, in minutes (UTC-12:00 .. UTC+14:00)
@@ -44,11 +44,20 @@ static constexpr int16_t UTC_OFFSET_MAX_MINUTES = 840;
  * @brief Display theme identifiers, ordered as the Settings page lists them
  */
 enum ThemeId : uint8_t {
-    THEME_WEATHER_CLOCK = 0,
-    THEME_WEATHER_FORECAST = 1,
+    THEME_CLOCK_PRO = 0,
+    THEME_CLOCK_FORECAST = 1,
     THEME_PHOTO_ALBUM = 2,
-    THEME_WEATHER_CLOCK_PRO = 3,
+    THEME_CLOCK_FRAME = 3,
+    THEME_CLOCK_MINIMAL = 4,
 };
+
+/**
+ * @brief Version of the theme numbering stored in config.json
+ *
+ * Before revision 1, id 3 was Weather Clock Pro and ids 0 and 1 were the
+ * clocks that Pro and Forecast replace, so only 3 needs translating.
+ */
+static constexpr uint8_t THEME_REVISION = 1;
 
 /**
  * @brief Weather provider and presentation settings
@@ -99,10 +108,11 @@ struct PictureSettings {
  * a plain integer comparison.
  */
 struct DisplaySettings {
-    uint8_t theme = THEME_WEATHER_CLOCK;
+    uint8_t theme = THEME_CLOCK_PRO;
     bool auto_switch = false;
     uint16_t auto_switch_interval_s = 30;
     uint8_t auto_switch_mask = 0;  // One bit per ThemeId
+    uint8_t seconds_mask = 1U << THEME_CLOCK_FRAME;  // Themes showing seconds, one bit per ThemeId
     uint8_t brightness = 60;       // 0-100
     bool night_mode = true;
     uint16_t night_start = 22 * 60;

@@ -48,6 +48,8 @@ c++ -std=c++17 "${FLAGS[@]}" -include LittleFS.h \
   "${ROOT}/src/screens/PhotoAlbumScreen.cpp" \
   "${ROOT}/src/screens/DrawUtils.cpp" \
   "${ROOT}/src/display/IconBitmap.cpp" \
+  "${ROOT}/src/display/SmoothFont.cpp" \
+  "${ROOT}/src/display/ClockFonts.cpp" \
   "${ROOT}/src/display/Jpeg.cpp" \
   "${ROOT}/src/time/TimeService.cpp" \
   "${ROOT}/src/weather/WeatherClient.cpp" \

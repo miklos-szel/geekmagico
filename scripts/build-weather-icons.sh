@@ -58,10 +58,11 @@ readonly NIGHT_ICONS=(
   "partly-n:partly-cloudy-night"
 )
 
-# The weather clock's icon box, and the forecast screen's row icon. A forecast
-# covers a whole day, so the 56px set carries no night variants.
+# The full icon box, the one inside Weather Clock Pro's card, and the forecast
+# strip. A forecast covers a whole day, so the 40px set has no night variants.
 readonly SIZE_FULL=80
-readonly SIZE_ROW=56
+readonly SIZE_CARD=56
+readonly SIZE_DAY=40
 
 PREVIEW=0
 if [[ "${1:-}" == "--preview" ]]; then
@@ -259,15 +260,18 @@ PY_EOF
 echo "==> Rendering ${SIZE_FULL}px set"
 render_set "$SIZE_FULL" "${DAY_ICONS[@]}" "${NIGHT_ICONS[@]}"
 
-echo "==> Rendering ${SIZE_ROW}px set"
-render_set "$SIZE_ROW" "${DAY_ICONS[@]}"
+echo "==> Rendering ${SIZE_CARD}px set"
+render_set "$SIZE_CARD" "${DAY_ICONS[@]}" "${NIGHT_ICONS[@]}"
+
+echo "==> Rendering ${SIZE_DAY}px set"
+render_set "$SIZE_DAY" "${DAY_ICONS[@]}"
 
 if [[ "$PREVIEW" == "1" ]]; then
   echo "==> Writing preview"
   mkdir -p "${REPO_ROOT}/build"
   "${WORK}/venv/bin/python" "${WORK}/wxi.py" preview \
     "${REPO_ROOT}/build/weather-icons-preview.png" \
-    "${OUT_DIR}/${SIZE_FULL}"/*.wxi "${OUT_DIR}/${SIZE_ROW}"/*.wxi
+    "${OUT_DIR}/${SIZE_FULL}"/*.wxi "${OUT_DIR}/${SIZE_CARD}"/*.wxi "${OUT_DIR}/${SIZE_DAY}"/*.wxi
   echo "    build/weather-icons-preview.png"
 fi
 
