@@ -64,7 +64,13 @@ if [[ "${BUILD}" -eq 1 ]]; then
   fi
   echo "Building firmware.bin and littlefs.bin..."
   "${PIO_BIN}" run
-  "${PIO_BIN}" run --target buildfs
+  # Package a copy of data/ without config.json: that file is local, holds real
+  # credentials, and everything built here is published.
+  STAGE="$(mktemp -d)"
+  trap 'rm -rf "${STAGE}"' EXIT
+  cp -R data/. "${STAGE}/"
+  rm -f "${STAGE}/config.json"
+  PLATFORMIO_DATA_DIR="${STAGE}" "${PIO_BIN}" run --target buildfs
   mkdir -p "${BUILD_DIR}"
   cp "${PIO_DIR}/firmware.bin" "${BUILD_DIR}/firmware.bin"
   cp "${PIO_DIR}/littlefs.bin" "${BUILD_DIR}/littlefs.bin"
@@ -83,6 +89,37 @@ if [[ -z "${FW_BIN}" || -z "${FS_BIN}" ]]; then
   echo "error: firmware.bin or littlefs.bin not found (run without --no-build first)" >&2
   exit 1
 fi
+
+# Last line of defence, also for --no-build: never publish an image that carries
+# real credentials. config.json.example ships on purpose, so its placeholder
+# values are the only ones allowed.
+python3 - "${FS_BIN}" data/config.json data/config.json.example <<'PY'
+import json
+import os
+import re
+import sys
+
+image_path, local_path, sample_path = sys.argv[1:4]
+image = open(image_path, "rb").read()
+sample = open(sample_path, "rb").read()
+KEYS = ("wifi_ssid", "wifi_password", "api_key", "forecast_key")
+
+
+def values(blob, key):
+    return {v for v in re.findall(rb'"%s"\s*:\s*"([^"]*)"' % key.encode(), blob) if v}
+
+
+found = [f"a real {key}" for key in KEYS if values(image, key) - values(sample, key)]
+
+if os.path.exists(local_path):
+    local = open(local_path, "rb").read()
+    for key in KEYS:
+        if any(value in image for value in values(local, key) - values(sample, key)):
+            found.append(f"the {key} from {local_path}")
+
+if found:
+    sys.exit(f"error: {image_path} contains {', '.join(found)}; refusing to publish")
+PY
 
 # Enforce the stock-migration OTA size ceiling documented in CLAUDE.md.
 FW_SIZE="$(wc -c < "${FW_BIN}" | tr -d ' ')"
@@ -137,7 +174,7 @@ if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null 2>&1; then
 fi
 
 TMP_MANIFEST="$(mktemp)"
-trap 'rm -f "${TMP_MANIFEST}"' EXIT
+trap 'rm -rf "${TMP_MANIFEST}" "${STAGE:-}"' EXIT
 
 python3 - "${FW_BIN}" "${FS_BIN}" "${VERSION}" "${REPO}" "${BRANCH}" "${REQUIRES_FS}" "${RELEASE_URL}" "${NOTES}" "${TMP_MANIFEST}" <<'PY'
 import datetime
