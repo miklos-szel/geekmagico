@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Render the firmware's screens to PNG on the desktop.
 #
-#   scripts/render-screens/render.sh [output dir]    (default: docs/images/device)
+#   scripts/render-screens/render.sh [output dir]    (default: .pio/screens)
+#
+# Pictures the README uses, in docs/images/device, are refreshed as well when
+# no output dir is given.
 #
 # Needs a C++17 compiler, zlib, ImageMagick (for the sample photo) and the
 # PlatformIO libraries, which `pio pkg install` or any `pio run` downloads.
@@ -9,7 +12,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "${HERE}/../.." && pwd)"
-OUT="${1:-${ROOT}/docs/images/device}"
+OUT="${1:-${ROOT}/.pio/screens}"
+DOCS="${ROOT}/docs/images/device"
 LIBS="${ROOT}/.pio/libdeps/esp12e"
 GFX="${LIBS}/GFX Library for Arduino/src"
 WORK="$(mktemp -d)"
@@ -59,3 +63,10 @@ c++ -std=c++17 "${FLAGS[@]}" -include LittleFS.h \
 
 "${WORK}/render" "${ROOT}/data" "${WORK}/pictures" "${OUT}"
 echo "Wrote ${OUT}"
+
+if [[ $# -eq 0 ]]; then
+  for used in "${DOCS}"/*.png; do
+    cp "${OUT}/$(basename "${used}")" "${used}"
+  done
+  echo "Refreshed ${DOCS}"
+fi

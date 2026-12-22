@@ -697,7 +697,24 @@ button,
   }
 
   .gm-nav ul {
-    justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 0;
+    justify-content: space-between;
+  }
+
+  .gm-nav nav li {
+    padding: 0.25rem 0;
+  }
+
+  .gm-nav nav a {
+    font-size: 0.86rem;
+    margin: 0; /* Pico pulls nav links together with a negative margin */
+    padding: 0.35rem 0.45rem;
+  }
+
+  .gm-row input,
+  .gm-row select {
+    max-width: 100%;
   }
 
   .gm-row > label {
