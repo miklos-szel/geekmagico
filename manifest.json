@@ -1,0 +1,17 @@
+{
+  "version": "v1.6.0-geekmagico",
+  "published_at": "2026-12-22T17:12:46Z",
+  "release_url": "https://github.com/miklos-szel/geekmagico/releases/tag/v1.6.0-geekmagico",
+  "requires_fs": true,
+  "notes": "New weather clocks, optional seconds, forecast status, and a safer web UI. Flash firmware first, then the filesystem.",
+  "firmware": {
+    "url": "https://raw.githubusercontent.com/miklos-szel/geekmagico/ota/firmware.bin",
+    "size": 519008,
+    "md5": "59e911834652285c1f7ca0462dc681ab"
+  },
+  "littlefs": {
+    "url": "https://raw.githubusercontent.com/miklos-szel/geekmagico/ota/littlefs.bin",
+    "size": 2072576,
+    "md5": "5c8f220e7a2e3ff027cc5580b59ea02e"
+  }
+}
