@@ -464,6 +464,15 @@ def weather_current(h: APIHandler):
         "humidity": 43, "condition": "Cloudy", "description": "overcast",
         "is_night": False,
         "temp_unit": "C", "wind_unit": "km/h", "pressure_unit": "hPa",
+        "age_s": 245,
+        # `set forecast HTTP401` in the console shows the failure state.
+        "forecast": {"valid": False, "status": h.state.get("forecast").replace("HTTP", "HTTP ")}
+        if h.state.get("forecast") else {
+            "valid": True, "status": "ok", "age_s": 1800, "days": [
+                {"high": 21.4, "low": 12.0, "condition": "Cloudy"},
+                {"high": 23.1, "low": 13.2, "condition": "Partly cloudy"},
+                {"high": 18.0, "low": 11.7, "condition": "Rain"},
+            ]},
     })
 
 

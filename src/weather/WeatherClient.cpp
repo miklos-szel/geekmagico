@@ -44,6 +44,7 @@ namespace {
 
 constexpr const char* TAG = "Weather";
 
+constexpr uint32_t MS_PER_SECOND = 1000UL;
 constexpr uint32_t MS_PER_MINUTE = 60000UL;
 constexpr uint16_t MIN_INTERVAL_KEYLESS_MIN = 30;
 constexpr uint16_t MIN_INTERVAL_KEYED_MIN = 1;
@@ -83,6 +84,7 @@ WeatherNow currentWeather;
 WeatherForecast currentForecast;
 WeatherProviderId activeProvider = WX_PROVIDER_NONE;
 String statusMessage = "not started";
+String forecastMessage = "not fetched yet";
 uint32_t lastSuccessAtMs = 0;
 uint32_t nextAttemptAtMs = 0;
 uint32_t forecastAtMs = 0;
@@ -459,6 +461,107 @@ auto fetchKeylessNow(WeatherNow& out, WeatherForecast* forecastOut = nullptr) ->
     return true;
 }
 
+/**
+ * @brief Fetch the forecast from OpenWeatherMap with the given key
+ */
+auto fetchOwmForecast(const std::string& key, WeatherForecast& out) -> bool {
+    String url = "http://api.openweathermap.org/data/2.5/forecast?";
+    url += cityIsNumeric(configManager.settings.city) ? "id=" : "q=";
+    url += encodeCity(configManager.settings.city);
+    url += "&units=metric&cnt=24&appid=";
+    url += key.c_str();
+
+    JsonDocument filter;
+    JsonObject entry = filter["list"].add<JsonObject>();
+    entry["dt"] = true;
+    entry["main"]["temp_min"] = true;
+    entry["main"]["temp_max"] = true;
+    entry["weather"][0]["id"] = true;
+
+    JsonDocument doc;
+    if (!HttpJson::fetchFiltered(url, filter, doc, forecastMessage)) {
+        return false;
+    }
+
+    constexpr uint32_t SECONDS_PER_DAY = 86400;
+    constexpr int32_t SECONDS_PER_MINUTE = 60;
+    constexpr uint32_t NOON_SECONDS = 12UL * 3600UL;
+    const int32_t tzOffsetSec = currentWeather.tzOffsetKnown
+                                    ? currentWeather.tzOffsetSeconds
+                                    : (static_cast<int32_t>(TimeService::offsetMinutes()) * SECONDS_PER_MINUTE);
+    uint32_t firstDay = 0;
+    std::array<uint32_t, FORECAST_DAYS> bestNoonDist{};
+    bestNoonDist.fill(SECONDS_PER_DAY);
+
+    for (JsonObjectConst item : doc["list"].as<JsonArrayConst>()) {
+        const uint32_t timestamp = item["dt"] | 0U;
+        if (timestamp == 0) {
+            continue;
+        }
+
+        const auto shifted = static_cast<int64_t>(timestamp) + static_cast<int64_t>(tzOffsetSec);
+        if (shifted < 0) {
+            continue;
+        }
+
+        const auto localTs = static_cast<uint32_t>(shifted);
+        const uint32_t dayIndexAbsolute = localTs / SECONDS_PER_DAY;
+        if (firstDay == 0) {
+            firstDay = dayIndexAbsolute;
+        }
+
+        const uint32_t slot = dayIndexAbsolute - firstDay;
+        if (slot >= FORECAST_DAYS) {
+            continue;
+        }
+
+        ForecastDay& day = out.days[slot];
+        const float minC = item["main"]["temp_min"] | 0.0F;
+        const float maxC = item["main"]["temp_max"] | 0.0F;
+        const uint32_t secOfDay = localTs % SECONDS_PER_DAY;
+        const uint32_t distToNoon =
+            (secOfDay >= NOON_SECONDS) ? (secOfDay - NOON_SECONDS) : (NOON_SECONDS - secOfDay);
+
+        if (!day.valid) {
+            day.valid = true;
+            day.minC = minC;
+            day.maxC = maxC;
+            day.condition = conditionFromOwm(item["weather"][0]["id"] | 0);
+            bestNoonDist[slot] = distToNoon;
+        } else {
+            day.minC = std::min(day.minC, minC);
+            day.maxC = std::max(day.maxC, maxC);
+            if (distToNoon < bestNoonDist[slot]) {
+                day.condition = conditionFromOwm(item["weather"][0]["id"] | 0);
+                bestNoonDist[slot] = distToNoon;
+            }
+        }
+
+        EspClass::wdtFeed();
+    }
+
+    return true;
+}
+
+/**
+ * @brief Fetch only the forecast from the keyless provider
+ */
+auto fetchKeylessForecast(WeatherForecast& out) -> bool {
+    String url = "http://wttr.in/";
+    url += encodeCity(configManager.settings.city);
+    url += "?format=j1";
+
+    JsonDocument filter;
+    JsonObject day = filter["weather"].add<JsonObject>();
+    day["maxtempC"] = true;
+    day["mintempC"] = true;
+    day["hourly"][0]["weatherCode"] = true;
+
+    JsonDocument doc;
+    return HttpJson::fetchFiltered(url, filter, doc, forecastMessage) &&
+           parseKeylessForecast(doc["weather"].as<JsonArrayConst>(), out);
+}
+
 }  // namespace
 
 /**
@@ -521,6 +624,7 @@ auto WeatherClient::refreshNow() -> bool {
     if (!keyed && keylessForecast.valid) {
         currentForecast = keylessForecast;
         forecastAtMs = millis();
+        forecastMessage = "ok";
     }
     activeProvider = keyed ? WX_PROVIDER_OWM : WX_PROVIDER_KEYLESS;
     lastSuccessAtMs = millis();
@@ -545,125 +649,44 @@ auto WeatherClient::refreshNow() -> bool {
  * @brief Fetch the multi-day forecast
  *
  * Deliberately separate from the current-conditions fetch and only called
- * through ensureForecast(), so the extra request and parse cost nothing when that
- * screen is not being shown.
+ * through ensureForecast() or on request, so the extra request and parse cost
+ * nothing when no screen shows a forecast. A separate forecast key that is
+ * refused falls back to the main one.
  *
  * @return true on success
  */
 auto WeatherClient::refreshForecast() -> bool {
     if (configManager.settings.city.empty()) {
-        statusMessage = "no city configured";
+        forecastMessage = "no city configured";
         return false;
     }
 
     const WeatherSettings& cfg = configManager.settings.weather;
-    const std::string& key = cfg.forecast_key.empty() ? cfg.api_key : cfg.forecast_key;
 
     WeatherForecast fetched;
-
-    if (!key.empty()) {
-        String url = "http://api.openweathermap.org/data/2.5/forecast?";
-        url += cityIsNumeric(configManager.settings.city) ? "id=" : "q=";
-        url += encodeCity(configManager.settings.city);
-        url += "&units=metric&cnt=24&appid=";
-        url += key.c_str();
-
-        JsonDocument filter;
-        JsonObject entry = filter["list"].add<JsonObject>();
-        entry["dt"] = true;
-        entry["main"]["temp_min"] = true;
-        entry["main"]["temp_max"] = true;
-        entry["weather"][0]["id"] = true;
-
-        JsonDocument doc;
-        if (!fetchFiltered(url, filter, doc)) {
-            return false;
-        }
-
-        constexpr uint32_t SECONDS_PER_DAY = 86400;
-        constexpr int32_t SECONDS_PER_MINUTE = 60;
-        constexpr uint32_t NOON_SECONDS = 12UL * 3600UL;
-        const int32_t tzOffsetSec = currentWeather.tzOffsetKnown
-                                        ? currentWeather.tzOffsetSeconds
-                                        : (static_cast<int32_t>(TimeService::offsetMinutes()) * SECONDS_PER_MINUTE);
-        uint32_t firstDay = 0;
-        std::array<uint32_t, FORECAST_DAYS> bestNoonDist{};
-        bestNoonDist.fill(SECONDS_PER_DAY);
-
-        for (JsonObjectConst item : doc["list"].as<JsonArrayConst>()) {
-            const uint32_t timestamp = item["dt"] | 0U;
-            if (timestamp == 0) {
-                continue;
-            }
-
-            const auto shifted = static_cast<int64_t>(timestamp) + static_cast<int64_t>(tzOffsetSec);
-            if (shifted < 0) {
-                continue;
-            }
-
-            const auto localTs = static_cast<uint32_t>(shifted);
-            const uint32_t dayIndexAbsolute = localTs / SECONDS_PER_DAY;
-            if (firstDay == 0) {
-                firstDay = dayIndexAbsolute;
-            }
-
-            const uint32_t slot = dayIndexAbsolute - firstDay;
-            if (slot >= FORECAST_DAYS) {
-                continue;
-            }
-
-            ForecastDay& day = fetched.days[slot];
-            const float minC = item["main"]["temp_min"] | 0.0F;
-            const float maxC = item["main"]["temp_max"] | 0.0F;
-            const uint32_t secOfDay = localTs % SECONDS_PER_DAY;
-            const uint32_t distToNoon =
-                (secOfDay >= NOON_SECONDS) ? (secOfDay - NOON_SECONDS) : (NOON_SECONDS - secOfDay);
-
-            if (!day.valid) {
-                day.valid = true;
-                day.minC = minC;
-                day.maxC = maxC;
-                day.condition = conditionFromOwm(item["weather"][0]["id"] | 0);
-                bestNoonDist[slot] = distToNoon;
-            } else {
-                day.minC = std::min(day.minC, minC);
-                day.maxC = std::max(day.maxC, maxC);
-                if (distToNoon < bestNoonDist[slot]) {
-                    day.condition = conditionFromOwm(item["weather"][0]["id"] | 0);
-                    bestNoonDist[slot] = distToNoon;
-                }
-            }
-
-            EspClass::wdtFeed();
-        }
+    bool fetchOk = false;
+    if (cfg.forecast_key.empty() && cfg.api_key.empty()) {
+        fetchOk = fetchKeylessForecast(fetched);
     } else {
-        String url = "http://wttr.in/";
-        url += encodeCity(configManager.settings.city);
-        url += "?format=j1";
-
-        JsonDocument filter;
-        JsonObject day = filter["weather"].add<JsonObject>();
-        day["maxtempC"] = true;
-        day["mintempC"] = true;
-        day["hourly"][0]["weatherCode"] = true;
-
-        JsonDocument doc;
-        if (!fetchFiltered(url, filter, doc)) {
-            return false;
+        fetchOk = !cfg.forecast_key.empty() && fetchOwmForecast(cfg.forecast_key, fetched);
+        if (!fetchOk && !cfg.api_key.empty() && cfg.api_key != cfg.forecast_key) {
+            fetchOk = fetchOwmForecast(cfg.api_key, fetched);
         }
-
-        parseKeylessForecast(doc["weather"].as<JsonArrayConst>(), fetched);
+    }
+    if (!fetchOk) {
+        Logger::warn((String("Forecast fetch failed: ") + forecastMessage).c_str(), TAG);
+        return false;
     }
 
     fetched.valid = fetched.days[0].valid;
     if (!fetched.valid) {
-        statusMessage = "empty forecast";
+        forecastMessage = "empty forecast";
         return false;
     }
 
     currentForecast = fetched;
     forecastAtMs = millis();
-    statusMessage = "ok";
+    forecastMessage = "ok";
 
     return true;
 }
@@ -704,6 +727,7 @@ void WeatherClient::ensureForecast() {
 void WeatherClient::invalidateForecast() {
     currentForecast = WeatherForecast{};
     forecastAttempted = false;
+    forecastMessage = "not fetched yet";
 }
 
 /**
@@ -733,6 +757,23 @@ auto WeatherClient::providerInUse() -> WeatherProviderId { return activeProvider
  * @return The status message
  */
 auto WeatherClient::lastStatus() -> String { return statusMessage; }
+
+/**
+ * @brief Outcome of the last forecast fetch, separate from the reading's
+ *
+ * @return "ok", or what went wrong
+ */
+auto WeatherClient::forecastStatus() -> String { return forecastMessage; }
+
+/**
+ * @brief Seconds since the current reading was fetched
+ */
+auto WeatherClient::readingAgeSeconds() -> uint32_t { return (millis() - lastSuccessAtMs) / MS_PER_SECOND; }
+
+/**
+ * @brief Seconds since the forecast was fetched
+ */
+auto WeatherClient::forecastAgeSeconds() -> uint32_t { return (millis() - forecastAtMs) / MS_PER_SECOND; }
 
 /**
  * @brief Whether the reading on screen can no longer be trusted as current

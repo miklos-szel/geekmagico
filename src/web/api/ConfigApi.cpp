@@ -185,6 +185,7 @@ void weatherConfigSet(Webserver* webserver) {
     if (sourceChanged) {
         WeatherClient::invalidateForecast();
         WeatherClient::refreshNow();
+        WeatherClient::ensureForecast();
     }
     ScreenManager::settingsChanged();
 
@@ -217,6 +218,24 @@ void weatherCurrentGet(Webserver* webserver) {
         doc["temp_unit"] = WeatherClient::temperatureUnit();
         doc["wind_unit"] = WeatherClient::windUnit();
         doc["pressure_unit"] = WeatherClient::pressureUnit();
+        doc["age_s"] = WeatherClient::readingAgeSeconds();
+    }
+
+    const WeatherForecast& forecast = WeatherClient::forecast();
+    JsonObject outlook = doc["forecast"].to<JsonObject>();
+    outlook["valid"] = forecast.valid;
+    outlook["status"] = WeatherClient::forecastStatus();
+    if (forecast.valid) {
+        outlook["age_s"] = WeatherClient::forecastAgeSeconds();
+        JsonArray days = outlook["days"].to<JsonArray>();
+        for (const ForecastDay& day : forecast.days) {
+            if (day.valid) {
+                JsonObject item = days.add<JsonObject>();
+                item["high"] = WeatherClient::toDisplayTemp(day.maxC);
+                item["low"] = WeatherClient::toDisplayTemp(day.minC);
+                item["condition"] = WeatherClient::conditionLabel(day.condition);
+            }
+        }
     }
 
     sendJson(webserver, HTTP_CODE_OK, doc);
@@ -228,6 +247,11 @@ void weatherRefresh(Webserver* webserver) {
     }
 
     const bool refreshed = WeatherClient::refreshNow();
+
+    // The keyless provider has just delivered both in one reply.
+    if (refreshed && WeatherClient::providerInUse() == WX_PROVIDER_OWM) {
+        WeatherClient::refreshForecast();
+    }
 
     sendStatus(webserver, HTTP_CODE_OK, refreshed ? "ok" : "error", WeatherClient::lastStatus().c_str());
 }

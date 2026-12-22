@@ -74,6 +74,42 @@
               </div>
             </div>
           </template>
+          <template x-if="current && current.valid">
+            <p class="gm-hint">Weather updated <span x-text="ageText(current.age_s)"></span></p>
+          </template>
+
+          <template x-if="current && current.forecast">
+            <div>
+              <div class="gm-section-head">
+                <h2>Forecast</h2>
+                <span
+                  class="gm-badge"
+                  :class="current.forecast.status === 'ok' ? 'is-ok' : 'is-warn'"
+                  x-text="current.forecast.status"
+                ></span>
+              </div>
+              <div class="gm-stats" x-show="current.forecast.valid">
+                <template x-for="(day, i) in current.forecast.days || []" :key="i">
+                  <div class="gm-stat">
+                    <span class="gm-stat-label" x-text="dayName(i)"></span>
+                    <span
+                      class="gm-stat-value"
+                      x-text="Math.round(day.high) + '° / ' + Math.round(day.low) + '°'"
+                    ></span>
+                    <span x-text="day.condition"></span>
+                  </div>
+                </template>
+              </div>
+              <p class="gm-hint" x-show="current.forecast.valid">
+                Forecast updated <span x-text="ageText(current.forecast.age_s)"></span>
+              </p>
+              <p
+                class="gm-warn"
+                x-show="current.forecast.status !== 'ok'"
+                x-text="fetchProblem(current.forecast.status)"
+              ></p>
+            </div>
+          </template>
           <p class="gm-status" role="status" :class="refreshOk ? 'is-ok' : 'is-err'" x-text="refreshStatus"></p>
         </div>
 

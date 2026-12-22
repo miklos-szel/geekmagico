@@ -253,6 +253,28 @@ function weatherPage() {
       });
     },
 
+    /** Plain words for what the device reports about a fetch. */
+    fetchProblem(status) {
+      if (/HTTP 401/.test(status)) {
+        return "OpenWeatherMap refused the API key (HTTP 401). New keys can take a couple of hours to start working.";
+      }
+      if (/HTTP 404/.test(status)) return "OpenWeatherMap does not know this city (HTTP 404).";
+      if (/HTTP 429/.test(status)) return "Too many requests for this API key (HTTP 429).";
+      if (/HTTP -/.test(status)) return "The weather service could not be reached (" + status + ").";
+      if (/NoMemory/.test(status)) return "The device ran out of memory reading the reply.";
+      return "Last attempt: " + status + ".";
+    },
+
+    ageText(seconds) {
+      return seconds < 60 ? "just now" : formatUptime(seconds).replace(/ \d+s$/, "") + " ago";
+    },
+
+    dayName(index) {
+      if (index === 0) return "Today";
+      const day = new Date(Date.now() + index * 86400000);
+      return day.toLocaleDateString("en-US", { weekday: "long" });
+    },
+
     async refreshCurrent() {
       try {
         this.current = await getConfig("/api/v1/weather/current");
@@ -267,8 +289,14 @@ function weatherPage() {
       this.refreshOk = true;
       const r = await postConfig("/api/v1/weather/refresh", {});
       this.refreshOk = r.ok;
-      this.refreshStatus = r.ok ? "Weather updated" : r.message;
       await this.refreshCurrent();
+      const forecastOk = !!(this.current && this.current.forecast && this.current.forecast.status === "ok");
+      this.refreshStatus = !r.ok
+        ? this.fetchProblem(r.message)
+        : forecastOk
+          ? "Weather and forecast updated"
+          : "Weather updated, but not the forecast";
+      this.refreshOk = r.ok && forecastOk;
       this.refreshing = false;
     },
 
@@ -346,6 +374,7 @@ function weatherPage() {
       if (r.ok) {
         this.forecastKeySet = true;
         this.forecastKey = "";
+        await this.refreshCurrent();
       }
     },
 
@@ -357,6 +386,7 @@ function weatherPage() {
       if (r.ok) {
         this.forecastKeySet = false;
         this.forecastKey = "";
+        await this.refreshCurrent();
       }
     },
   };

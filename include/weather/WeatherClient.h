@@ -126,6 +126,9 @@ class WeatherClient {
 
     static auto providerInUse() -> WeatherProviderId;
     static auto lastStatus() -> String;
+    static auto forecastStatus() -> String;
+    static auto readingAgeSeconds() -> uint32_t;
+    static auto forecastAgeSeconds() -> uint32_t;
     static auto isStale() -> bool;
 
     static auto conditionLabel(WeatherCondition condition) -> const char*;
