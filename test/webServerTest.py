@@ -73,6 +73,11 @@ class APIHandler(SimpleHTTPRequestHandler):
         rel = os.path.relpath(orig, os.getcwd())
         return os.path.join(self.base_path, rel)
 
+    def end_headers(self):
+        # The firmware never lets pages or unversioned assets go stale.
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def json_response(self, payload=None, status=200):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -93,6 +98,18 @@ class APIHandler(SimpleHTTPRequestHandler):
         time.sleep(self.state.get("d.responseDelay", 0))
         path = urlparse(self.path).path
         if self.router.dispatch(self, "GET", path):
+            return
+        # Like the firmware, fall back to a compressed copy of an asset.
+        packed = self.translate_path(path) + ".gz"
+        if not os.path.exists(self.translate_path(path)) and os.path.exists(packed):
+            with open(packed, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", self.guess_type(path))
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         super().do_GET()
 
@@ -402,7 +419,7 @@ TIME_DEFAULTS = {
 PICTURE_DEFAULTS = {"auto_display": True, "shuffle": True, "interval_s": 30, "current": ""}
 DISPLAY_DEFAULTS = {
     "theme": 0, "auto_switch": False, "auto_switch_interval_s": 30,
-    "auto_switch_mask": 0, "brightness": 60, "night_mode": True,
+    "auto_switch_mask": 0, "seconds_mask": 8, "brightness": 60, "night_mode": True,
     "night_start": "22:00", "night_end": "07:00", "night_brightness": 15,
     "rotation": 0,
 }
@@ -410,8 +427,8 @@ WEB_DEFAULTS = {
     "auth_enabled": False, "user": "admin", "lifetime_s": 0,
 }
 THEMES = [
-    "Weather Clock Today", "Weather Forecast", "Photo Album",
-    "Weather Clock Pro",
+    "Weather Clock Pro", "Weather Clock Forecast", "Photo Album",
+    "Weather Clock Frame", "Weather Clock Minimal",
 ]
 
 
@@ -447,6 +464,15 @@ def weather_current(h: APIHandler):
         "humidity": 43, "condition": "Cloudy", "description": "overcast",
         "is_night": False,
         "temp_unit": "C", "wind_unit": "km/h", "pressure_unit": "hPa",
+        "age_s": 245,
+        # `set forecast HTTP401` in the console shows the failure state.
+        "forecast": {"valid": False, "status": h.state.get("forecast").replace("HTTP", "HTTP ")}
+        if h.state.get("forecast") else {
+            "valid": True, "status": "ok", "age_s": 1800, "days": [
+                {"high": 21.4, "low": 12.0, "condition": "Cloudy"},
+                {"high": 23.1, "low": 13.2, "condition": "Partly cloudy"},
+                {"high": 18.0, "low": 11.7, "condition": "Rain"},
+            ]},
     })
 
 

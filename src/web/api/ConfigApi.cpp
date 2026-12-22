@@ -88,6 +88,25 @@ void assignString(JsonDocument& doc, const char* key, std::string& target) {
     }
 }
 
+/**
+ * @brief Copy an optional percentage, rejecting values above 100
+ *
+ * @return false when the field is present but out of range
+ */
+auto readPercent(JsonDocument& doc, const char* key, uint8_t& target) -> bool {
+    if (!doc[key].is<uint8_t>()) {
+        return true;
+    }
+
+    const uint8_t value = doc[key].as<uint8_t>();
+    if (value > MAX_PERCENT) {
+        return false;
+    }
+    target = value;
+
+    return true;
+}
+
 // ---------------------------------------------------------------- weather
 
 void weatherConfigGet(Webserver* webserver) {
@@ -166,6 +185,7 @@ void weatherConfigSet(Webserver* webserver) {
     if (sourceChanged) {
         WeatherClient::invalidateForecast();
         WeatherClient::refreshNow();
+        WeatherClient::ensureForecast();
     }
     ScreenManager::settingsChanged();
 
@@ -198,6 +218,24 @@ void weatherCurrentGet(Webserver* webserver) {
         doc["temp_unit"] = WeatherClient::temperatureUnit();
         doc["wind_unit"] = WeatherClient::windUnit();
         doc["pressure_unit"] = WeatherClient::pressureUnit();
+        doc["age_s"] = WeatherClient::readingAgeSeconds();
+    }
+
+    const WeatherForecast& forecast = WeatherClient::forecast();
+    JsonObject outlook = doc["forecast"].to<JsonObject>();
+    outlook["valid"] = forecast.valid;
+    outlook["status"] = WeatherClient::forecastStatus();
+    if (forecast.valid) {
+        outlook["age_s"] = WeatherClient::forecastAgeSeconds();
+        JsonArray days = outlook["days"].to<JsonArray>();
+        for (const ForecastDay& day : forecast.days) {
+            if (day.valid) {
+                JsonObject item = days.add<JsonObject>();
+                item["high"] = WeatherClient::toDisplayTemp(day.maxC);
+                item["low"] = WeatherClient::toDisplayTemp(day.minC);
+                item["condition"] = WeatherClient::conditionLabel(day.condition);
+            }
+        }
     }
 
     sendJson(webserver, HTTP_CODE_OK, doc);
@@ -209,6 +247,11 @@ void weatherRefresh(Webserver* webserver) {
     }
 
     const bool refreshed = WeatherClient::refreshNow();
+
+    // The keyless provider has just delivered both in one reply.
+    if (refreshed && WeatherClient::providerInUse() == WX_PROVIDER_OWM) {
+        WeatherClient::refreshForecast();
+    }
 
     sendStatus(webserver, HTTP_CODE_OK, refreshed ? "ok" : "error", WeatherClient::lastStatus().c_str());
 }
@@ -377,6 +420,7 @@ void displayConfigGet(Webserver* webserver) {
     doc["auto_switch"] = cfg.auto_switch;
     doc["auto_switch_interval_s"] = cfg.auto_switch_interval_s;
     doc["auto_switch_mask"] = cfg.auto_switch_mask;
+    doc["seconds_mask"] = cfg.seconds_mask;
     doc["brightness"] = cfg.brightness;
     doc["night_mode"] = cfg.night_mode;
     doc["night_start"] = minutesToHhmm(cfg.night_start);
@@ -426,13 +470,12 @@ void displayConfigSet(Webserver* webserver) {
     if (doc["auto_switch_mask"].is<uint8_t>()) {
         cfg.auto_switch_mask = static_cast<uint8_t>(doc["auto_switch_mask"].as<uint8_t>() & THEME_MASK_ALL);
     }
-    if (doc["brightness"].is<uint8_t>()) {
-        const uint8_t brightness = doc["brightness"].as<uint8_t>();
-        if (brightness > MAX_PERCENT) {
-            sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "brightness must be 0-100");
-            return;
-        }
-        cfg.brightness = brightness;
+    const uint8_t oldSeconds = cfg.seconds_mask;
+    cfg.seconds_mask = static_cast<uint8_t>((doc["seconds_mask"] | cfg.seconds_mask) & THEME_MASK_ALL);
+    if (!readPercent(doc, "brightness", cfg.brightness) ||
+        !readPercent(doc, "night_brightness", cfg.night_brightness)) {
+        sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "brightness must be 0-100");
+        return;
     }
     if (doc["night_mode"].is<bool>()) {
         cfg.night_mode = doc["night_mode"].as<bool>();
@@ -442,14 +485,6 @@ void displayConfigSet(Webserver* webserver) {
     }
     if (doc["night_end"].is<const char*>()) {
         cfg.night_end = hhmmToMinutes(doc["night_end"].as<const char*>(), cfg.night_end);
-    }
-    if (doc["night_brightness"].is<uint8_t>()) {
-        const uint8_t nightBrightness = doc["night_brightness"].as<uint8_t>();
-        if (nightBrightness > MAX_PERCENT) {
-            sendStatus(webserver, HTTP_CODE_BAD_REQUEST, "error", "night_brightness must be 0-100");
-            return;
-        }
-        cfg.night_brightness = nightBrightness;
     }
     if (doc["rotation"].is<uint8_t>()) {
         const uint8_t rotation = doc["rotation"].as<uint8_t>();
@@ -473,11 +508,13 @@ void displayConfigSet(Webserver* webserver) {
         DisplayManager::getGfx()->setRotation(configManager.getLCDRotationSafe());
     }
 
+    const bool repaint = rotationChanged || cfg.seconds_mask != oldSeconds;
+
     // Avoid double-redrawing: switch theme only when requested, otherwise
-    // repaint only if rotation changed.
+    // repaint only if the rotation or the seconds display changed.
     if (themeChanged && cfg.theme != ScreenManager::activeTheme()) {
         ScreenManager::showTheme(cfg.theme);
-    } else if (rotationChanged) {
+    } else if (repaint) {
         ScreenManager::settingsChanged();
     }
 
@@ -670,7 +707,7 @@ void registerConfigApi(Webserver* webserver) {
     webserver->raw().on("/api/v1/display/config", HTTP_GET, [webserver]() { displayConfigGet(webserver); });
 
     // @openapi {post} /display/config version=v1 group=Display summary="Set display settings" requiresAuth=true
-    // requestBody=application/json requestBodySchema=theme:integer?,brightness:integer?,night_mode:boolean?
+    // requestBody=application/json requestBodySchema=theme:integer?,seconds_mask:integer?,brightness:integer?,night_mode:boolean?
     // responses=200:application/json,400:application/json,401:application/json
     webserver->raw().on("/api/v1/display/config", HTTP_POST, [webserver]() { displayConfigSet(webserver); });
 

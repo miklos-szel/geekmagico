@@ -4,18 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Network — GeekMagicO</title>
-    <link rel="stylesheet" href="./css/pico.min.css" />
-    <link rel="stylesheet" href="./css/style.css" />
-    <script src="./js/utils.js"></script>
-    <script src="./js/alpinejs.min.js" defer></script>
-    <script src="./js/themeSwitcher.js"></script>
-    <script src="./js/pageHandlers.js"></script>
-    <script src="./js/main.js"></script>
+    <link rel="stylesheet" href="./css/pico.min.css?v=dev" />
+    <link rel="stylesheet" href="./css/style.css?v=dev" />
+    <script src="./js/utils.js?v=dev"></script>
+    <script src="./js/alpinejs.min.js?v=dev" defer></script>
+    <script src="./js/themeSwitcher.js?v=dev"></script>
+    <script src="./js/pageHandlers.js?v=dev"></script>
+    <script src="./js/main.js?v=dev"></script>
   </head>
   <body>
     <div id="nav-placeholder" data-page="network"></div>
     <main class="container">
       <section x-data="networkPage()" x-init="init()">
+        <div class="gm-section gm-load-error" x-show="loadError" style="display: none" role="alert">
+          <span x-text="loadError"></span>
+          <button class="secondary" @click="load()">Retry</button>
+        </div>
+
         <div class="gm-section">
           <div class="gm-section-head">
             <h2>Connection Status</h2>
@@ -49,6 +54,7 @@
           </div>
         </div>
 
+        <fieldset class="gm-form" :disabled="!ready">
         <div class="gm-section">
           <h2>1. City Location</h2>
           <p class="gm-hint">
@@ -69,8 +75,9 @@
           <div class="gm-actions">
             <button class="gm-save" @click="saveCity()">Save</button>
           </div>
-          <p class="gm-status" :class="cityOk ? 'is-ok' : 'is-err'" x-text="cityStatus"></p>
+          <p class="gm-status" role="status" :class="cityOk ? 'is-ok' : 'is-err'" x-text="cityStatus"></p>
         </div>
+        </fieldset>
 
         <div class="gm-section">
           <div class="gm-section-head">
@@ -140,7 +147,7 @@
               <span x-show="connecting">Connecting…</span>
             </button>
           </div>
-          <p class="gm-status" :class="wifiOk ? 'is-ok' : 'is-err'" x-text="wifiStatus"></p>
+          <p class="gm-status" role="status" :class="wifiOk ? 'is-ok' : 'is-err'" x-text="wifiStatus"></p>
 
           <p class="gm-warn" x-show="apMode">
             Once connected, the <strong>GeekMagicO</strong> setup hotspot turns off and the new IP

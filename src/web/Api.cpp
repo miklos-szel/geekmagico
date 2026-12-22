@@ -302,16 +302,22 @@ void registerApiEndpoints(Webserver* webserver) {
 }
 
 /**
- * @brief Set CORS headers for API responses
- * @param webserver Pointer to the Webserver instance
+ * @brief Whether a browser sent this request from some other site's page
  *
- * @return void
+ * Auth is off by default, so without this any page the user has open could
+ * change settings or upload firmware. Browsers attach Origin to such requests
+ * and scripts cannot forge it; tools like curl send none and are let through.
  */
-void setCorsHeaders(Webserver* webserver) {
-    webserver->raw().sendHeader("Access-Control-Allow-Origin", "*");
-    webserver->raw().sendHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-    webserver->raw().sendHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    webserver->raw().sendHeader("Access-Control-Max-Age", "3600");
+static auto isCrossOrigin(Webserver* webserver) -> bool {
+    const String& origin = webserver->raw().header("Origin");
+    if (origin.isEmpty()) {
+        return false;
+    }
+
+    constexpr const char* SCHEME_END = "://";
+    const int schemeEnd = origin.indexOf(SCHEME_END);
+
+    return schemeEnd < 0 || origin.substring(schemeEnd + strlen(SCHEME_END)) != webserver->raw().hostHeader();
 }
 
 /**
@@ -322,6 +328,10 @@ void setCorsHeaders(Webserver* webserver) {
  * @return true if the request may proceed
  */
 auto checkAuth(Webserver* webserver) -> bool {
+    if (isCrossOrigin(webserver)) {
+        return false;
+    }
+
     if (!configManager.isWebAuthEnabled()) {
         return true;
     }
@@ -348,7 +358,11 @@ auto requireAuth(Webserver* webserver) -> bool {
         return true;
     }
 
-    setCorsHeaders(webserver);
+    if (isCrossOrigin(webserver)) {
+        sendStatus(webserver, HTTP_CODE_FORBIDDEN, "error", "Cross-site request refused");
+        return false;
+    }
+
     webserver->raw().requestAuthentication(BASIC_AUTH, AUTH_REALM, AUTH_FAIL_MESSAGE);
 
     Logger::warn(("Unauthorized request from " + webserver->raw().client().remoteIP().toString()).c_str(), "API");
@@ -598,8 +612,8 @@ void handleOtaUpload(Webserver* webserver, int mode) {
  * @brief Handle OTA finished
  */
 void handleOtaFinished(Webserver* webserver) {
-    if (otaAuthFailed || !requireAuth(webserver)) {
-        otaAuthFailed = false;
+    otaAuthFailed = false;
+    if (!requireAuth(webserver)) {
         return;
     }
 
@@ -749,7 +763,6 @@ void sendJson(Webserver* webserver, int code, const JsonDocument& doc) {
     String out;
     serializeJson(doc, out);
 
-    setCorsHeaders(webserver);
     webserver->raw().send(code, "application/json", out);
 }
 

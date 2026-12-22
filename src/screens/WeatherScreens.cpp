@@ -28,558 +28,603 @@
 #include "screens/DrawUtils.h"
 #include "display/DisplayManager.h"
 #include "config/ConfigManager.h"
-#include "time/TimeService.h"
-#include "wireless/WiFiManager.h"
 
 extern ConfigManager configManager;
 
 namespace {
-constexpr uint16_t BG_COLOR = LCD_BLACK;
-constexpr uint16_t MUTED = 0x8410;
-constexpr uint16_t ACCENT = 0xFD20;
+
+constexpr uint16_t BLACK = 0x0000;
+constexpr uint16_t WHITE = 0xFFFF;
+constexpr uint16_t MUTED = 0x8CB4;
+constexpr uint16_t CARD = 0x10C3;
+constexpr uint16_t CARD_TODAY = 0x2125;
+constexpr uint16_t TRACK = 0x2146;
+constexpr uint16_t HUMIDITY = 0x4D1F;
+constexpr uint16_t WIND = 0x566F;
+constexpr uint16_t STALE = 0xFCC0;
+
+constexpr uint8_t SECONDS_PER_MINUTE = 60;
+constexpr const char* NO_VALUE = "--";
+
+/**
+ * @brief Colour that reflects the current conditions
+ */
+auto accentFor(const WeatherNow& weather) -> uint16_t {
+    constexpr uint16_t SKY = 0x5DDF;
+    constexpr uint16_t TWILIGHT = 0x8C1F;
+    constexpr uint16_t SUN = 0xFD25;
+    constexpr uint16_t SLATE = 0x9D38;
+    constexpr uint16_t RAIN = 0x4D1F;
+    constexpr uint16_t ICE = 0xA7FF;
+    constexpr uint16_t BOLT = 0xFFE0;
+
+    if (!weather.valid) {
+        return SKY;
+    }
+    if (DrawUtils::weatherIconIsNight(weather.condition, weather.isNight)) {
+        return TWILIGHT;
+    }
+
+    switch (weather.condition) {
+        case WX_CLEAR:
+            return SUN;
+        case WX_CLOUDY:
+        case WX_FOG:
+            return SLATE;
+        case WX_DRIZZLE:
+        case WX_RAIN:
+            return RAIN;
+        case WX_SNOW:
+        case WX_SLEET:
+            return ICE;
+        case WX_THUNDER:
+            return BOLT;
+        case WX_PARTLY_CLOUDY:
+        case WX_UNKNOWN:
+        default:
+            return SKY;
+    }
+}
+
+/**
+ * @brief Whole degrees in the configured unit
+ */
+auto wholeDegrees(float celsius) -> String {
+    return String(static_cast<int>(std::lround(WeatherClient::toDisplayTemp(celsius))));
+}
+
+auto degreesWithSign(float celsius) -> String { return wholeDegrees(celsius) + String(SmoothText::DEGREE); }
+
+/**
+ * @brief Wind without its unit; one decimal only where whole numbers are coarse
+ */
+auto windValue(const WeatherNow& weather) -> String {
+    constexpr float WHOLE_NUMBERS_FROM = 10.0F;
+    if (!weather.valid) {
+        return NO_VALUE;
+    }
+
+    const float wind = WeatherClient::toDisplayWind(weather.windMs);
+    const bool metersPerSecond = configManager.settings.weather.wind == "ms";
+    String text(wind, (metersPerSecond && wind < WHOLE_NUMBERS_FROM) ? 1U : 0U);
+    return text;
+}
+
+auto windLabel() -> const char* {
+    const std::string& unit = configManager.settings.weather.wind;
+    if (unit == "kmh") {
+        return "KM/H";
+    }
+    return (unit == "mph") ? "MPH" : "M/S";
+}
+
+auto humidityValue(const WeatherNow& weather) -> String {
+    return weather.valid ? String(weather.humidity) + "%" : String(NO_VALUE);
+}
+
+auto conditionText(const WeatherNow& weather) -> String {
+    return weather.valid ? WeatherClient::conditionLabel(weather.condition) : "No data";
+}
+
+auto weekdayName(int weekday) -> const char* {
+    static constexpr std::array<const char*, 7> DAYS = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+    return DAYS[static_cast<size_t>(weekday) % DAYS.size()];
+}
+
+auto monthName(int month) -> const char* {
+    static constexpr std::array<const char*, 12> MONTHS = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                                                           "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    return MONTHS[static_cast<size_t>(month - 1) % MONTHS.size()];
+}
+
+/**
+ * @brief AM or PM, empty on a 24-hour clock
+ */
+auto meridiem(const LocalTime& local) -> const char* {
+    if (!configManager.settings.time.format12h || !local.valid) {
+        return "";
+    }
+    return TimeService::isPm(local) ? "PM" : "AM";
+}
 
 // Panel is a fixed 240x240, so the layouts are written as literal geometry.
 // NOLINTBEGIN(readability-magic-numbers)
-constexpr int16_t PANEL_W = 240;
-constexpr int16_t ICON_BOX = 80;
 
-// Packed into the icon cache alongside the condition. Conditions top out at
-// WX_THUNDER (9), so this never collides with the 0xFF repaint sentinel.
-constexpr uint8_t NIGHT_BIT = 0x80;
-
-// Weather clock geometry. The icon and the temperature share a row and are
-// centred on the same axis (icon 80..160, temperature 100..140, both centred
-// on y=120). The condition and detail lines get the full panel width because
-// they do not fit beside the icon: "Partly cloudy" is 156px and
-// "H100%  100.0km/h" is 192px, so right-aligning either one to x=232 puts its
-// left edge inside the icon box.
-constexpr int16_t ICON_X = 8;
-constexpr int16_t ICON_Y = 80;
-constexpr int16_t TIME_Y = 8;
-constexpr int16_t DATE_Y = 54;
-constexpr int16_t TEMP_Y = 100;
-constexpr int16_t CONDITION_Y = 172;
-constexpr int16_t DETAIL_Y = 196;
-
-// The fallback message shares the condition row rather than sitting in the
-// icon box, which the weather icon owns.
-constexpr int16_t NO_DATA_Y = CONDITION_Y;
-constexpr int16_t TEXT_RIGHT = 232;
-// NOLINTEND(readability-magic-numbers)
-
-/**
- * @brief Round a temperature to integer degrees without producing "-0"
- */
-auto roundTemp(float celsius) -> int {
-    const int rounded = static_cast<int>(std::lround(WeatherClient::toDisplayTemp(celsius)));
-    return (rounded == 0) ? 0 : rounded;
+void dropMark(int16_t centerX, int16_t centerY) {
+    auto* gfx = DisplayManager::getGfx();
+    gfx->fillTriangle(centerX, static_cast<int16_t>(centerY - 8), static_cast<int16_t>(centerX - 4), centerY,
+                      static_cast<int16_t>(centerX + 4), centerY, HUMIDITY);
+    gfx->fillCircle(centerX, static_cast<int16_t>(centerY + 2), 5, HUMIDITY);
 }
 
-/**
- * @brief Format the current temperature for display
- */
-auto formatTemp(float celsius) -> String {
-    return String(roundTemp(celsius)) + String(WeatherClient::temperatureUnit());
+void windMark(int16_t leftX, int16_t centerY) {
+    auto* gfx = DisplayManager::getGfx();
+    gfx->fillRect(leftX, static_cast<int16_t>(centerY - 6), 12, 2, WIND);
+    gfx->fillRect(leftX, static_cast<int16_t>(centerY - 1), 15, 2, WIND);
+    gfx->fillRect(leftX, static_cast<int16_t>(centerY + 4), 9, 2, WIND);
 }
 
+}  // namespace
+
 /**
- * @brief Paint HH:MM with separate hour/minute colours and colon blink support
+ * @brief Clear the panel and forget what was on it
+ *
+ * @return void
  */
-void drawSplitClock(int16_t yPos, uint8_t size, const LocalTime& local, const TimeSettings& cfg, String& hourCache,
-                    String& minuteCache, bool& lastColonVisible, bool& colonPainted) {
+void WeatherClockBase::enter() {
     auto* gfx = DisplayManager::getGfx();
     if (gfx == nullptr) {
         return;
     }
 
-    const auto glyphW = static_cast<int16_t>(DrawUtils::GLYPH_W * size);
-    const auto startX = static_cast<int16_t>((PANEL_W - (5 * glyphW)) / 2);
+    gfx->fillScreen(BLACK);
+    _accent = accentFor(WeatherClient::current());
+    _fields.fill(String());
+    _colonState = 0;
+    _secondsShown = 0;
+    paintChrome();
 
-    std::array<char, 4> hourBuf{};
-    std::array<char, 4> minBuf{};
+    if ((configManager.settings.display.seconds_mask & (1U << themeId())) != 0) {
+        paintSeconds(0, SECONDS_PER_MINUTE, false);
+    }
+}
+
+/**
+ * @brief Repaint whatever changed since the last tick
+ *
+ * @return void
+ */
+void WeatherClockBase::tick() {
+    if (DisplayManager::getGfx() == nullptr) {
+        return;
+    }
+
+    const LocalTime local = TimeService::now();
+    const WeatherNow& weather = WeatherClient::current();
+
+    const uint16_t newAccent = accentFor(weather);
+    const bool recolor = newAccent != _accent;
+    if (recolor) {
+        _accent = newAccent;
+        _fields.fill(String());
+        _colonState = 0;
+    }
+
+    paintFields(local, weather);
+
+    if (local.valid && (configManager.settings.display.seconds_mask & (1U << themeId())) != 0) {
+        const auto second = static_cast<uint8_t>(local.second);
+        if (second < _secondsShown) {
+            paintSeconds(second, _secondsShown, false);
+            _secondsShown = second;
+        }
+        if (recolor) {
+            paintSeconds(0, second, true);
+        } else if (second > _secondsShown) {
+            paintSeconds(_secondsShown, second, true);
+        }
+        _secondsShown = second;
+    }
+
+    // Last, because a due fetch blocks for as long as the server takes.
+    WeatherClient::ensureForecast();
+}
+
+/**
+ * @brief Record a field's value and report whether it needs repainting
+ *
+ * @param field Index of the field
+ * @param value What it should show
+ *
+ * @return true when the panel shows something else
+ */
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static): it writes _fields
+auto WeatherClockBase::changed(size_t field, const String& value) -> bool {
+    // An empty cache means "nothing painted yet", so it must never match.
+    const String key = String('=') + value;
+    const bool differs = _fields.at(field) != key;
+    if (differs) {
+        _fields.at(field) = key;
+    }
+
+    return differs;
+}
+
+/**
+ * @brief The user's seconds colour; white, the default, follows the weather
+ */
+auto WeatherClockBase::secondsColor() const -> uint16_t {
+    const uint16_t chosen = configManager.settings.time.second_color;
+    return (chosen == WHITE) ? _accent : chosen;
+}
+
+/**
+ * @brief Paint HH:MM and its colon
+ */
+void WeatherClockBase::paintClock(size_t field, const ClockStyle& style, const LocalTime& local) {
+    const TimeSettings& cfg = configManager.settings.time;
+
+    std::array<char, 4> hour{};
+    std::array<char, 4> minute{};
     if (local.valid) {
-        snprintf(hourBuf.data(), hourBuf.size(), "%02d", TimeService::displayHour(local, cfg.format12h));
-        snprintf(minBuf.data(), minBuf.size(), "%02d", local.minute);
+        snprintf(hour.data(), hour.size(), cfg.format12h ? "%d" : "%02d",
+                 TimeService::displayHour(local, cfg.format12h));
+        snprintf(minute.data(), minute.size(), "%02d", local.minute);
     } else {
-        snprintf(hourBuf.data(), hourBuf.size(), "--");
-        snprintf(minBuf.data(), minBuf.size(), "--");
+        snprintf(hour.data(), hour.size(), NO_VALUE);
+        snprintf(minute.data(), minute.size(), NO_VALUE);
     }
 
-    DrawUtils::cachedText(startX, yPos, String(hourBuf.data()), hourCache, size, cfg.hour_color, BG_COLOR, ALIGN_LEFT);
-    DrawUtils::cachedText(static_cast<int16_t>(startX + (3 * glyphW)), yPos, String(minBuf.data()), minuteCache, size,
-                          cfg.minute_color, BG_COLOR, ALIGN_LEFT);
+    if (changed(field, String(hour.data()) + ":" + minute.data())) {
+        const uint16_t minuteColor =
+            (style.minutesInAccent && cfg.minute_color == WHITE) ? _accent : cfg.minute_color;
+        const std::array<TextRun, 2> runs = {{{hour.data(), cfg.hour_color}, {minute.data(), minuteColor, style.colonGap}}};
+        const int16_t startX = SmoothText::draw(*style.font, style.slot, runs.data(), runs.size(), style.align, BLACK);
+        _colonX = static_cast<int16_t>(startX + SmoothText::width(*style.font, runs.data(), 1) + (style.colonGap / 2));
+        _colonState = 0;
+    }
 
-    const bool colonOn = !local.valid || TimeService::colonVisible(local, cfg.colon_blink);
-    if (colonOn != lastColonVisible || !colonPainted) {
-        lastColonVisible = colonOn;
-        colonPainted = true;
-        gfx->setTextSize(size);
-        gfx->setTextColor(colonOn ? cfg.minute_color : BG_COLOR, BG_COLOR);
-        gfx->setCursor(static_cast<int16_t>(startX + (2 * glyphW)), yPos);
-        gfx->print(':');
+    constexpr uint8_t COLON_ON = 1;
+    constexpr uint8_t COLON_OFF = 2;
+    const uint8_t state = TimeService::colonVisible(local, cfg.colon_blink) ? COLON_ON : COLON_OFF;
+    if (state != _colonState) {
+        _colonState = state;
+        const uint16_t color = (state == COLON_ON) ? _accent : BLACK;
+        DisplayManager::getGfx()->fillCircle(_colonX, style.upperDotY, style.dotRadius, color);
+        DisplayManager::getGfx()->fillCircle(_colonX, style.lowerDotY, style.dotRadius, color);
     }
 }
 
 /**
- * @brief Label for a forecast row (TODAY, TOMORROW, or weekday when clock is synced)
+ * @brief Paint a weather icon, or clear its slot when there is no reading
  */
-auto forecastDayLabel(size_t index, const LocalTime& local) -> const char* {
-    static constexpr int DAYS_PER_WEEK = 7;
-    static constexpr std::array<const char*, DAYS_PER_WEEK> WEEKDAYS = {
-        "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
-    };
-
-    if (index == 0) {
-        return "TODAY";
-    }
-    if (index == 1) {
-        return "TOMORROW";
-    }
-    if (local.valid && local.weekday >= 0 && local.weekday < DAYS_PER_WEEK) {
-        return WEEKDAYS[(static_cast<size_t>(local.weekday) + index) % WEEKDAYS.size()];
-    }
-
-    return "IN 2 DAYS";
-}
-
-}  // namespace
-
-// NOLINTBEGIN(readability-magic-numbers)
-
-/**
- * @brief Paint the weather clock chrome and start the icon animation if set
- *
- * @return void
- */
-void WeatherClockScreen::enter() {
-    DisplayManager::getGfx()->fillScreen(BG_COLOR);
-
-    _hourCache = "";
-    _minuteCache = "";
-    _ampmCache = "";
-    _dateCache = "";
-    _tempCache = "";
-    _conditionCache = "";
-    _detailCache = "";
-    _noDataCache = "";
-    _lastColonVisible = true;
-    _colonPainted = false;
-    _iconCondition = 0xFF;
-}
-
-/**
- * @brief Repaint the changed parts of the weather clock
- *
- * @return void
- */
-void WeatherClockScreen::tick() {
-    const LocalTime local = TimeService::now();
-    const TimeSettings& timeCfg = configManager.settings.time;
-    const WeatherNow& weather = WeatherClient::current();
-
-    drawSplitClock(TIME_Y, 5, local, timeCfg, _hourCache, _minuteCache, _lastColonVisible, _colonPainted);
-
-    const String ampm = (timeCfg.format12h && local.valid) ? (TimeService::isPm(local) ? "PM" : "AM") : "";
-    DrawUtils::cachedText(200, TIME_Y + 24, ampm, _ampmCache, 2, MUTED, BG_COLOR, ALIGN_LEFT);
-
-    DrawUtils::cachedText(PANEL_W / 2, DATE_Y, TimeService::formatDate(local, timeCfg.date_format.c_str()), _dateCache,
-                          2, MUTED, BG_COLOR, ALIGN_CENTER);
-
-    if (!weather.valid) {
-        // Clear whatever was painted the last time weather was valid so it
-        // doesn't linger behind the fallback message.
-        DrawUtils::cachedText(TEXT_RIGHT, TEMP_Y, "", _tempCache, 5, ACCENT, BG_COLOR, ALIGN_RIGHT);
-        DrawUtils::cachedText(PANEL_W / 2, CONDITION_Y, "", _conditionCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
-        DrawUtils::cachedText(PANEL_W / 2, DETAIL_Y, "", _detailCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
-
-        // The icon claims something about the weather, so it goes when the
-        // reading does.
-        if (_iconCondition != 0xFF) {
-            DisplayManager::getGfx()->fillRect(ICON_X, ICON_Y, ICON_BOX, ICON_BOX, BG_COLOR);
-            _iconCondition = 0xFF;
-        }
-
-        DrawUtils::cachedText(PANEL_W / 2, NO_DATA_Y, "No weather data", _noDataCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
+void WeatherClockBase::paintIcon(size_t field, int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, bool night,
+                                 uint16_t background) {
+    const bool nightArt = DrawUtils::weatherIconIsNight(condition, night);
+    if (!changed(field, String(condition) + (nightArt ? "n" : "d"))) {
         return;
     }
 
-    if (_noDataCache.length() != 0) {
-        DrawUtils::cachedText(PANEL_W / 2, NO_DATA_Y, "", _noDataCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
+    if (condition == WX_UNKNOWN) {
+        DisplayManager::getGfx()->fillRect(xPos, yPos, size, size, background);
+    } else if (!DrawUtils::weatherIcon(xPos, yPos, size, condition, night, background)) {
+        DrawUtils::weatherGlyph(xPos, yPos, size, condition, background);
     }
-
-    // The cache key carries the night bit, or the icon would never swap after
-    // dark; it is the normalised flag, so conditions with no night artwork do
-    // not repaint an identical image at dusk and dawn.
-    const bool night = DrawUtils::weatherIconIsNight(weather.condition, weather.isNight);
-    const auto iconKey = static_cast<uint8_t>(static_cast<uint8_t>(weather.condition) | (night ? NIGHT_BIT : 0U));
-
-    if (iconKey != _iconCondition) {
-        // weatherGlyph() switches on the raw condition, so it must never see
-        // the packed key -- every case would miss and fall to the unknown ring.
-        if (!DrawUtils::weatherIcon(ICON_X, ICON_Y, ICON_BOX, weather.condition, weather.isNight)) {
-            DrawUtils::weatherGlyph(ICON_X, ICON_Y, ICON_BOX, weather.condition, BG_COLOR);
-        }
-        _iconCondition = iconKey;
-    }
-
-    DrawUtils::cachedText(TEXT_RIGHT, TEMP_Y, formatTemp(weather.tempC), _tempCache, 5, ACCENT, BG_COLOR, ALIGN_RIGHT);
-    DrawUtils::cachedText(PANEL_W / 2, CONDITION_Y, WeatherClient::conditionLabel(weather.condition), _conditionCache, 2,
-                          MUTED, BG_COLOR, ALIGN_CENTER);
-
-    const String detail = String("H") + String(weather.humidity) + "%  " +
-                          String(WeatherClient::toDisplayWind(weather.windMs), 1) + WeatherClient::windUnit();
-    DrawUtils::cachedText(PANEL_W / 2, DETAIL_Y, detail, _detailCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
 }
 
 /**
- * @brief Paint the forecast chrome and request a forecast
- *
- * @return void
+ * @brief Paint the temperature with a drawn degree ring in the accent colour
  */
-void WeatherForecastScreen::enter() {
+void WeatherClockBase::paintTemperature(size_t field, const SmoothFont& font, const TextSlot& slot,
+                                        const WeatherNow& weather, uint16_t background) {
+    constexpr int16_t RING_RADIUS = 5;
+    constexpr int16_t RING_GAP = 2;
+
+    const String value = weather.valid ? wholeDegrees(weather.tempC) : String(NO_VALUE);
+    if (!changed(field, value)) {
+        return;
+    }
+
+    const TextRun run = {value.c_str(), WHITE};
+    SmoothText::draw(font, slot, &run, 1, SlotAlign::LEFT, background);
+
+    if (weather.valid) {
+        const auto ringX =
+            static_cast<int16_t>(slot.x + SmoothText::width(font, &run, 1) + RING_GAP + RING_RADIUS);
+        const auto ringY = static_cast<int16_t>(slot.y + RING_RADIUS + 1);
+        DisplayManager::getGfx()->fillCircle(ringX, ringY, RING_RADIUS, _accent);
+        DisplayManager::getGfx()->fillCircle(ringX, ringY, RING_RADIUS - 2, background);
+    }
+}
+
+/**
+ * @brief Paint one line of text in a single colour
+ */
+void WeatherClockBase::paintText(size_t field, const SmoothFont& font, const TextSlot& slot, const String& text,
+                                 uint16_t color, SlotAlign align, uint16_t background) {
+    if (changed(field, text)) {
+        const TextRun run = {text.c_str(), color};
+        SmoothText::draw(font, slot, &run, 1, align, background);
+    }
+}
+
+/**
+ * @brief Paint "WED 17 JUN", month first when the date format says so
+ */
+void WeatherClockBase::paintDate(size_t field, const TextSlot& slot, const LocalTime& local, uint16_t color,
+                                 SlotAlign align) {
+    constexpr uint8_t WORD_GAP = 8;
+
+    String date;
+    const char* weekday = "";
+    if (local.valid) {
+        weekday = weekdayName(local.weekday);
+        const String day = String(local.day);
+        const bool monthFirst = configManager.settings.time.date_format == "MM/DD/YYYY";
+        date = monthFirst ? String(monthName(local.month)) + " " + day : day + " " + monthName(local.month);
+    }
+
+    if (changed(field, date + meridiem(local))) {
+        const std::array<TextRun, 3> runs = {
+            {{weekday, color}, {date.c_str(), color, WORD_GAP}, {meridiem(local), _accent, WORD_GAP}}};
+        const uint8_t count = (meridiem(local)[0] == '\0') ? 2 : 3;
+        SmoothText::draw(ClockFonts::TEXT, slot, runs.data(), count, align, BLACK);
+    }
+}
+
+/**
+ * @brief Amber dot while the weather on screen is out of date
+ */
+void WeatherClockBase::paintStaleMark(size_t field, int16_t xPos, int16_t yPos) {
+    const bool stale = WeatherClient::isStale();
+    if (changed(field, stale ? "1" : "0")) {
+        DisplayManager::getGfx()->fillCircle(xPos, yPos, 3, stale ? STALE : BLACK);
+    }
+}
+
+/**
+ * @brief Seconds as a bar that fills over the minute
+ */
+void WeatherClockBase::paintSecondsBar(int16_t xPos, int16_t yPos, int16_t width, int16_t height, uint8_t from,
+                                       uint8_t until, bool lit) const {
+    const auto start = static_cast<int16_t>((width * from) / SECONDS_PER_MINUTE);
+    const auto end = static_cast<int16_t>((width * until) / SECONDS_PER_MINUTE);
+    DisplayManager::getGfx()->fillRect(static_cast<int16_t>(xPos + start), yPos, static_cast<int16_t>(end - start),
+                                       height, lit ? secondsColor() : TRACK);
+}
+
+// ------------------------------------------------------------------ Pro
+
+void ClockProScreen::paintChrome() {
     auto* gfx = DisplayManager::getGfx();
-    gfx->fillScreen(BG_COLOR);
-
-    _headerCache = "";
-    _labelCache.fill(String());
-    _rangeCache.fill(String());
-    _conditionCache.fill(0xFF);
-
-    gfx->fillRect(0, 0, PANEL_W, 30, 0x18E3);
-    // Size 2 text is 16px tall; y=7 centres it vertically inside the 30px header bar.
-    DrawUtils::drawText(PANEL_W / 2, 7, "FORECAST", 2, LCD_WHITE, 0x18E3, ALIGN_CENTER);
-
-    // Fetching here rather than in tick() keeps the second HTTP request off
-    // the loop for every theme that does not show a forecast.
-    const bool forecastMissing = !WeatherClient::forecast().valid;
-    if (forecastMissing || !_fetched || (millis() - _lastFetchMs) > REFRESH_INTERVAL_MS) {
-        if (WiFiManager::isConnected()) {
-            _lastAttemptMs = millis();
-            if (WeatherClient::refreshForecast()) {
-                _fetched = true;
-                _lastFetchMs = millis();
-            }
-        }
-    }
+    gfx->fillRoundRect(6, 114, 228, 82, 12, CARD);
+    gfx->fillRoundRect(6, 202, 74, 34, 9, CARD);
+    gfx->fillRoundRect(83, 202, 78, 34, 9, CARD);
+    gfx->fillRoundRect(164, 202, 70, 34, 9, CARD);
 }
 
-/**
- * @brief Repaint the forecast columns
- *
- * @return void
- */
-void WeatherForecastScreen::tick() {
-    const WeatherForecast& forecast = WeatherClient::forecast();
-    const uint32_t nowMs = millis();
-
-    // Refresh periodically when the user stays on the forecast screen, and
-    // retry when WiFi becomes ready after boot.
-    if (WiFiManager::isConnected()) {
-        const bool dueRefresh = forecast.valid && _fetched && (nowMs - _lastFetchMs) > REFRESH_INTERVAL_MS;
-        const bool dueRetry = !forecast.valid && (nowMs - _lastAttemptMs) > RETRY_INTERVAL_MS;
-        if (dueRefresh || dueRetry) {
-            _lastAttemptMs = nowMs;
-            if (WeatherClient::refreshForecast()) {
-                _fetched = true;
-                _lastFetchMs = millis();
-            }
-        }
-    }
-
-    if (!forecast.valid) {
-        DrawUtils::cachedText(PANEL_W / 2, 110, "No forecast data", _headerCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
-        return;
-    }
-
-    if (_headerCache.length() != 0) {
-        DrawUtils::cachedText(PANEL_W / 2, 110, "", _headerCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
-    }
-
-    const LocalTime local = TimeService::now();
-    constexpr int16_t rowH = 66;
-    constexpr int16_t rowTop = 40;
-
-    for (size_t i = 0; i < FORECAST_DAYS; ++i) {
-        const ForecastDay& day = forecast.days[i];
-        if (!day.valid) {
-            continue;
-        }
-
-        const auto rowY = static_cast<int16_t>(rowTop + (static_cast<int16_t>(i) * rowH));
-
-        // A forecast covers a whole day, so it always uses the day artwork.
-        if (day.condition != _conditionCache[i]) {
-            if (!DrawUtils::weatherIcon(6, rowY, 56, day.condition, false)) {
-                DrawUtils::weatherGlyph(6, rowY, 56, day.condition, BG_COLOR);
-            }
-            _conditionCache[i] = day.condition;
-        }
-
-        // +8/+24 rather than +6/+22: the label and range together span 40px,
-        // which centres on the 56px icon's axis only from here.
-        DrawUtils::cachedText(74, rowY + 8, String(forecastDayLabel(i, local)), _labelCache[i], 1, MUTED, BG_COLOR,
-                              ALIGN_LEFT);
-
-        const String range = String(roundTemp(day.maxC)) + "/" + String(roundTemp(day.minC)) +
-                             String(WeatherClient::temperatureUnit());
-        DrawUtils::cachedText(74, rowY + 24, range, _rangeCache[i], 3, ACCENT, BG_COLOR, ALIGN_LEFT);
-    }
+void ClockProScreen::paintSeconds(uint8_t from, uint8_t until, bool lit) {
+    paintSecondsBar(8, 105, 224, 3, from, until, lit);
 }
 
-namespace {
+void ClockProScreen::paintFields(const LocalTime& local, const WeatherNow& weather) {
+    enum Field : uint8_t { DATE, CLOCK, MARK, ICON, TEMP, TEXT, HIGH_TEMP, LOW_TEMP, FEELS, HUM, SPEED, L1, L2, L3, ARROWS };
+    static constexpr ClockStyle CLOCK_STYLE = {
+        &ClockFonts::CLOCK_LARGE, {0, 40, 240, 56, 93}, SlotAlign::CENTER, 20, 5, 56, 79, false};
 
-constexpr uint16_t PRO_HEADER_BG = 0x10A2;
-constexpr uint16_t PRO_CARD_BG = 0x18E3;
-constexpr uint16_t PRO_BORDER = 0x31A6;
-constexpr uint16_t PRO_LABEL = 0x9CD3;
-constexpr uint16_t PRO_HUM_ACCENT = 0x05DF;
-constexpr uint16_t PRO_WIND_ACCENT = 0x3E8A;
+    paintDate(DATE, {20, 8, 200, 18, 22}, local, MUTED, SlotAlign::CENTER);
+    paintStaleMark(MARK, 12, 16);
+    paintClock(CLOCK, CLOCK_STYLE, local);
 
-constexpr uint8_t PRO_DIGIT_DASH = 10;
-constexpr uint8_t PRO_DIGIT_UNSET = 0xFF;
-constexpr int PRO_DECIMAL_BASE = 10;
+    paintIcon(ICON, 16, 127, 56, weather.valid ? weather.condition : WX_UNKNOWN, weather.isNight, CARD);
+    paintTemperature(TEMP, ClockFonts::TEMPERATURE, {84, 123, 98, 34, 156}, weather, CARD);
+    paintText(TEXT, ClockFonts::TEXT, {84, 170, 144, 18, 184}, conditionText(weather), MUTED, SlotAlign::LEFT, CARD);
 
-// Condition-reactive accent colour for the Weather Clock Pro theme.
-auto proAccentFor(const WeatherNow& weather) -> uint16_t {
-    if (!weather.valid) {
-        return 0x3DDF;  // Cool sky blue before first reading
-    }
-    if (weather.isNight && (weather.condition == WX_CLEAR || weather.condition == WX_PARTLY_CLOUDY)) {
-        return 0x7B5F;  // Twilight indigo/periwinkle
-    }
-    switch (weather.condition) {
-        case WX_CLEAR:
-            return 0xFCA0;  // Warm solar amber
-        case WX_PARTLY_CLOUDY:
-            return 0x5DDF;  // Bright sky cyan
-        case WX_CLOUDY:
-        case WX_FOG:
-            return 0x9D38;  // Soft slate silver-blue
-        case WX_DRIZZLE:
-        case WX_RAIN:
-            return 0x2C9F;  // Crisp rain blue
-        case WX_SNOW:
-        case WX_SLEET:
-            return 0xA7FF;  // Icy cyan-white
-        case WX_THUNDER:
-            return 0xFFE0;  // Electric yellow
-        case WX_UNKNOWN:
-        default:
-            return 0xFD20;
-    }
-}
-
-auto proShortWeekday(int weekday) -> const char* {
-    static constexpr int DAYS_PER_WEEK = 7;
-    static constexpr std::array<const char*, DAYS_PER_WEEK> SHORT_DAYS = {
-        "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT",
-    };
-    if (weekday >= 0 && weekday < DAYS_PER_WEEK) {
-        return SHORT_DAYS[static_cast<size_t>(weekday)];
-    }
-    return "---";
-}
-
-}  // namespace
-
-/**
- * @brief Paint the static cards and accent lines for Weather Clock Pro
- */
-void WeatherClockProScreen::paintChrome(uint16_t accent) {
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx == nullptr) {
-        return;
-    }
-
-    // Top atmospheric header strip (y = 0..24)
-    gfx->fillRect(0, 0, PANEL_W, 24, PRO_HEADER_BG);
-    gfx->fillCircle(10, 12, 3, accent);
-    gfx->drawFastHLine(0, 24, PANEL_W, PRO_BORDER);
-    gfx->drawFastHLine(50, 24, 140, accent);
-
-    // Hero weather card (pure black inside so the 80x80 .wxi blends seamlessly)
-    gfx->drawRoundRect(6, 96, 228, 100, 10, PRO_BORDER);
-    gfx->fillRoundRect(229, 106, 3, 80, 1, accent);
-
-    // Two wide bottom telemetry pills (Humidity + Wind, y = 200..236)
-    constexpr std::array<int16_t, 2> PILL_X = {6, 123};
-    constexpr std::array<uint16_t, 2> PILL_ACCENTS = {PRO_HUM_ACCENT, PRO_WIND_ACCENT};
-    for (size_t i = 0; i < PILL_X.size(); ++i) {
-        gfx->fillRoundRect(PILL_X[i], 200, 111, 36, 7, PRO_CARD_BG);
-        gfx->drawRoundRect(PILL_X[i], 200, 111, 36, 7, PRO_BORDER);
-        gfx->fillRect(static_cast<int16_t>(PILL_X[i] + 18), 201, 75, 2, PILL_ACCENTS[i]);
-    }
-
-    _accentCache = accent;
-}
-
-/**
- * @brief Initialize Weather Clock Pro and paint its chrome
- */
-void WeatherClockProScreen::enter() {
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx != nullptr) {
-        gfx->fillScreen(BG_COLOR);
-    }
-
-    _lastDigits.fill(PRO_DIGIT_UNSET);
-    _lastColonVisible = true;
-    _colonPainted = false;
-    _iconCondition = 0xFF;
-
-    _dateCache = "";
-    _modeCache = "";
-    _tempCache = "";
-    _conditionCache = "";
-    _feelsCache = "";
-    _humCache = "";
-    _windValCache = "";
-    _noDataCache = "";
-
-    paintChrome(proAccentFor(WeatherClient::current()));
-}
-
-/**
- * @brief Paint the full-width rounded-segment clock (hours and minutes only)
- */
-void WeatherClockProScreen::paintClock(const LocalTime& local, uint16_t accent) {
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx == nullptr) {
-        return;
-    }
-
-    const TimeSettings& timeCfg = configManager.settings.time;
-    const int hour = TimeService::displayHour(local, timeCfg.format12h);
-
-    const std::array<uint8_t, 4> digits = {
-        static_cast<uint8_t>(local.valid ? (hour / PRO_DECIMAL_BASE) : PRO_DIGIT_DASH),
-        static_cast<uint8_t>(local.valid ? (hour % PRO_DECIMAL_BASE) : PRO_DIGIT_DASH),
-        static_cast<uint8_t>(local.valid ? (local.minute / PRO_DECIMAL_BASE) : PRO_DIGIT_DASH),
-        static_cast<uint8_t>(local.valid ? (local.minute % PRO_DECIMAL_BASE) : PRO_DIGIT_DASH),
-    };
-
-    constexpr std::array<int16_t, 4> DIGIT_X = {10, 63, 131, 184};
-    for (size_t i = 0; i < digits.size(); ++i) {
-        if (digits[i] != _lastDigits[i]) {
-            const uint16_t foreground = (i < 2) ? timeCfg.hour_color : timeCfg.minute_color;
-            DrawUtils::roundedSegDigit(DIGIT_X[i], 29, 46, 62, 8, digits[i], foreground, BG_COLOR, BG_COLOR);
-            _lastDigits[i] = digits[i];
-        }
-    }
-
-    const bool colonOn = local.valid && TimeService::colonVisible(local, timeCfg.colon_blink);
-    if (colonOn != _lastColonVisible || !_colonPainted) {
-        _lastColonVisible = colonOn;
-        _colonPainted = true;
-        const uint16_t dotColor = colonOn ? accent : BG_COLOR;
-        gfx->fillCircle(120, 48, 4, dotColor);
-        gfx->fillCircle(120, 72, 4, dotColor);
-    }
-}
-
-/**
- * @brief Paint the hero weather card and wide humidity/wind telemetry pills
- */
-void WeatherClockProScreen::paintWeather(const WeatherNow& weather, uint16_t accent) {
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx == nullptr) {
-        return;
-    }
-
-    if (!weather.valid) {
-        if (_iconCondition != 0xFF || _tempCache.length() != 0) {
-            gfx->fillRect(8, 98, 219, 96, BG_COLOR);
-            _iconCondition = 0xFF;
-            _tempCache = "";
-            _conditionCache = "";
-            _feelsCache = "";
-        }
-        DrawUtils::cachedText(120, 138, "No weather data", _noDataCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
-        DrawUtils::cachedText(61, 211, "HUM --%", _humCache, 2, MUTED, PRO_CARD_BG, ALIGN_CENTER);
-        DrawUtils::cachedText(178, 211, String("--") + WeatherClient::windUnit(), _windValCache, 2, MUTED, PRO_CARD_BG,
-                              ALIGN_CENTER);
-        return;
-    }
-
-    if (_noDataCache.length() != 0) {
-        DrawUtils::cachedText(120, 138, "", _noDataCache, 2, MUTED, BG_COLOR, ALIGN_CENTER);
-    }
-
-    const bool night = DrawUtils::weatherIconIsNight(weather.condition, weather.isNight);
-    const auto iconKey = static_cast<uint8_t>(static_cast<uint8_t>(weather.condition) | (night ? NIGHT_BIT : 0U));
-    if (iconKey != _iconCondition) {
-        if (!DrawUtils::weatherIcon(10, 98, ICON_BOX, weather.condition, weather.isNight)) {
-            DrawUtils::weatherGlyph(10, 98, ICON_BOX, weather.condition, BG_COLOR);
-        }
-        _iconCondition = iconKey;
-    }
-
-    // Oversized temperature (size 5) with a drawn degree ring + size-3 unit
-    const int tempInt = roundTemp(weather.tempC);
-    const String tempKey = String(tempInt) + WeatherClient::temperatureUnit();
-    if (tempKey != _tempCache) {
-        gfx->fillRect(94, 100, 133, 44, BG_COLOR);
-        DrawUtils::drawText(192, 102, String(tempInt), 5, LCD_WHITE, BG_COLOR, ALIGN_RIGHT);
-        gfx->drawCircle(199, 109, 4, accent);
-        gfx->drawCircle(199, 109, 3, accent);
-        DrawUtils::drawText(207, 104, String(WeatherClient::temperatureUnit()), 3, accent, BG_COLOR, ALIGN_LEFT);
-        _tempCache = tempKey;
-    }
-
-    const String feels = String("Feels ") + String(roundTemp(weather.feelsLikeC)) + WeatherClient::temperatureUnit();
-    DrawUtils::cachedText(223, 150, feels, _feelsCache, 2, PRO_LABEL, BG_COLOR, ALIGN_RIGHT);
-
-    // Full-width centered condition label below the 80x80 icon so long labels
-    // like "Partly cloudy" (156px at size 2) never clip into the icon.
-    DrawUtils::cachedText(120, 178, WeatherClient::conditionLabel(weather.condition), _conditionCache, 2, LCD_WHITE,
-                          BG_COLOR, ALIGN_CENTER);
-
-    const String humText = String("HUM ") + String(weather.humidity) + "%";
-    DrawUtils::cachedText(61, 211, humText, _humCache, 2, LCD_WHITE, PRO_CARD_BG, ALIGN_CENTER);
-
-    const float windVal = WeatherClient::toDisplayWind(weather.windMs);
-    const String windNum = (windVal >= 100.0F) ? String(static_cast<int>(std::lround(windVal))) : String(windVal, 1);
-    DrawUtils::cachedText(178, 211, windNum + WeatherClient::windUnit(), _windValCache, 2, LCD_WHITE, PRO_CARD_BG,
-                          ALIGN_CENTER);
-}
-
-/**
- * @brief Repaint only changed elements of Weather Clock Pro
- */
-void WeatherClockProScreen::tick() {
-    const LocalTime local = TimeService::now();
-    const TimeSettings& timeCfg = configManager.settings.time;
-    const WeatherNow& weather = WeatherClient::current();
-    const uint16_t accent = proAccentFor(weather);
-
-    // If weather condition changed the accent colour, refresh the accent highlights.
-    if (accent != _accentCache) {
+    const ForecastDay& today = WeatherClient::forecast().days[0];
+    const bool known = weather.valid && today.valid;
+    const TextSlot highSlot = {191, 124, 37, 16, 138};
+    const TextSlot lowSlot = {191, 145, 37, 16, 159};
+    if (changed(ARROWS, known ? "1" : "0")) {
         auto* gfx = DisplayManager::getGfx();
-        if (gfx != nullptr) {
-            gfx->fillCircle(10, 12, 3, accent);
-            gfx->drawFastHLine(50, 24, 140, accent);
-            gfx->fillRoundRect(229, 106, 3, 80, 1, accent);
+        gfx->fillTriangle(183, 135, 189, 135, 186, 129, known ? accent() : CARD);
+        gfx->fillTriangle(183, 151, 189, 151, 186, 157, known ? MUTED : CARD);
+    }
+    paintText(HIGH_TEMP, ClockFonts::TEXT, highSlot, known ? degreesWithSign(today.maxC) : String(), WHITE,
+              SlotAlign::RIGHT, CARD);
+    paintText(LOW_TEMP, ClockFonts::TEXT, lowSlot, known ? degreesWithSign(today.minC) : String(), MUTED,
+              SlotAlign::RIGHT, CARD);
+
+    paintText(L1, ClockFonts::LABEL, {10, 210, 33, 18, 224}, "FEELS", accent(), SlotAlign::LEFT, CARD);
+    paintText(FEELS, ClockFonts::TEXT, {43, 210, 35, 18, 225},
+              weather.valid ? degreesWithSign(weather.feelsLikeC) : String(NO_VALUE), WHITE, SlotAlign::RIGHT, CARD);
+    paintText(L2, ClockFonts::LABEL, {87, 210, 27, 18, 224}, "HUM", HUMIDITY, SlotAlign::LEFT, CARD);
+    paintText(HUM, ClockFonts::TEXT, {114, 210, 45, 18, 225}, humidityValue(weather), WHITE, SlotAlign::RIGHT, CARD);
+    paintText(L3, ClockFonts::LABEL, {168, 210, 31, 18, 224}, windLabel(), WIND, SlotAlign::LEFT, CARD);
+    paintText(SPEED, ClockFonts::TEXT, {199, 210, 33, 18, 225}, windValue(weather), WHITE, SlotAlign::RIGHT, CARD);
+}
+
+// ------------------------------------------------------------- Forecast
+
+void ClockForecastScreen::paintChrome() {
+    auto* gfx = DisplayManager::getGfx();
+    for (int16_t day = 0; day < FORECAST_DAYS; ++day) {
+        gfx->fillRoundRect(static_cast<int16_t>(4 + (day * 79)), 158, 74, 78, 10, (day == 0) ? CARD_TODAY : CARD);
+    }
+    dropMark(186, 98);
+    windMark(181, 131);
+}
+
+void ClockForecastScreen::paintSeconds(uint8_t from, uint8_t until, bool lit) {
+    paintSecondsBar(8, 66, 224, 3, from, until, lit);
+}
+
+void ClockForecastScreen::paintDay(uint8_t index, const LocalTime& local) {
+    constexpr size_t FIRST_FIELD = 7;
+    constexpr size_t FIELDS_PER_DAY = 3;
+
+    const ForecastDay& day = WeatherClient::forecast().days[index];
+    const auto left = static_cast<int16_t>(4 + (index * 79));
+    const uint16_t card = (index == 0) ? CARD_TODAY : CARD;
+    const size_t field = FIRST_FIELD + (index * FIELDS_PER_DAY);
+    const TextSlot rangeSlot = {static_cast<int16_t>(left + 2), 214, 70, 17, 228};
+
+    const char* label = "TODAY";
+    if (index != 0) {
+        label = local.valid ? weekdayName(local.weekday + index) : NO_VALUE;
+    }
+    paintText(field, ClockFonts::LABEL, {static_cast<int16_t>(left + 8), 163, 58, 11, 172}, label,
+              (index == 0) ? accent() : MUTED, SlotAlign::CENTER, card);
+    paintIcon(field + 1, static_cast<int16_t>(left + 17), 174, 40, day.valid ? day.condition : WX_UNKNOWN, false,
+              card);
+
+    const String high = day.valid ? wholeDegrees(day.maxC) : String(NO_VALUE);
+    const String low = day.valid ? wholeDegrees(day.minC) : String();
+    if (changed(field + 2, high + "/" + low)) {
+        const String highSign = high + String(SmoothText::DEGREE);
+        const String lowSign = low + String(SmoothText::DEGREE);
+        const std::array<TextRun, 2> full = {{{highSign.c_str(), WHITE}, {lowSign.c_str(), MUTED, 5}}};
+        const std::array<TextRun, 2> bare = {{{high.c_str(), WHITE}, {low.c_str(), MUTED, 5}}};
+        // Three-digit or negative pairs only fit without their degree signs.
+        const bool fits = SmoothText::width(ClockFonts::TEXT, full.data(), full.size()) <= rangeSlot.width;
+        SmoothText::draw(ClockFonts::TEXT, rangeSlot, (day.valid && fits) ? full.data() : bare.data(), full.size(),
+                         SlotAlign::CENTER, card);
+    }
+}
+
+void ClockForecastScreen::paintFields(const LocalTime& local, const WeatherNow& weather) {
+    enum Field : uint8_t { CLOCK, WEEKDAY, DAY, ICON, TEMP, FEELS, DETAILS };
+    static constexpr ClockStyle CLOCK_STYLE = {
+        &ClockFonts::CLOCK_MEDIUM, {6, 14, 176, 44, 56}, SlotAlign::LEFT, 14, 4, 27, 45, false};
+
+    paintClock(CLOCK, CLOCK_STYLE, local);
+
+    // The stale mark shares the weekday's field to stay within FIELD_COUNT.
+    const bool stale = WeatherClient::isStale();
+    const char* weekday = local.valid ? weekdayName(local.weekday) : "";
+    if (changed(WEEKDAY, String(weekday) + (stale ? "!" : ""))) {
+        const TextRun run = {weekday, stale ? STALE : accent()};
+        SmoothText::draw(ClockFonts::TEXT, {186, 14, 48, 18, 28}, &run, 1, SlotAlign::RIGHT, BLACK);
+    }
+    const String day = local.valid ? String(local.day) : String();
+    if (changed(DAY, day + meridiem(local))) {
+        const std::array<TextRun, 2> runs = {{{day.c_str(), WHITE}, {meridiem(local), MUTED, 5}}};
+        const uint8_t count = (meridiem(local)[0] == '\0') ? 1 : 2;
+        SmoothText::draw(ClockFonts::TEXT, {182, 40, 52, 18, 54}, runs.data(), count, SlotAlign::RIGHT, BLACK);
+    }
+
+    paintIcon(ICON, 2, 73, 80, weather.valid ? weather.condition : WX_UNKNOWN, weather.isNight, BLACK);
+    paintTemperature(TEMP, ClockFonts::TEMPERATURE, {82, 80, 98, 34, 113}, weather, BLACK);
+    paintText(FEELS, ClockFonts::TEXT, {82, 124, 97, 18, 138},
+              weather.valid ? String("Feels ") + degreesWithSign(weather.feelsLikeC) : conditionText(weather), MUTED,
+              SlotAlign::LEFT, BLACK);
+
+    const String humidity = humidityValue(weather);
+    const String wind = windValue(weather);
+    if (changed(DETAILS, humidity + wind)) {
+        const TextRun humidityRun = {humidity.c_str(), WHITE};
+        const TextRun windRun = {wind.c_str(), WHITE};
+        SmoothText::draw(ClockFonts::TEXT, {191, 90, 46, 18, 104}, &humidityRun, 1, SlotAlign::RIGHT, BLACK);
+        SmoothText::draw(ClockFonts::TEXT, {198, 124, 39, 18, 138}, &windRun, 1, SlotAlign::RIGHT, BLACK);
+    }
+
+    for (uint8_t index = 0; index < FORECAST_DAYS; ++index) {
+        paintDay(index, local);
+    }
+}
+
+// ---------------------------------------------------------------- Frame
+
+void ClockFrameScreen::paintChrome() {
+    dropMark(116, 212);
+    windMark(174, 213);
+}
+
+/**
+ * @brief Sixty dashes clockwise around the edge, starting at twelve o'clock
+ */
+void ClockFrameScreen::paintSeconds(uint8_t from, uint8_t until, bool lit) {
+    constexpr int16_t SIDE = 240;
+    constexpr int16_t PITCH = 16;  // Four sides of 240 over sixty dashes
+    constexpr int16_t DASH = 12;
+    constexpr int16_t THICK = 4;
+    constexpr int16_t INSET = 2;
+    constexpr int16_t FAR_EDGE = SIDE - INSET - THICK;
+    constexpr int16_t MARGIN = (PITCH - DASH) / 2;
+
+    auto* gfx = DisplayManager::getGfx();
+    const uint16_t color = lit ? secondsColor() : TRACK;
+
+    for (uint8_t index = from; index < until; ++index) {
+        // Half a side ahead, so second zero sits at the top centre.
+        const auto along = static_cast<int16_t>(((index * PITCH) + (SIDE / 2)) % (4 * SIDE));
+        const auto offset = static_cast<int16_t>((along % SIDE) + MARGIN);
+        const auto mirrored = static_cast<int16_t>(SIDE - offset - DASH);
+
+        switch (along / SIDE) {
+            case 0:
+                gfx->fillRect(offset, INSET, DASH, THICK, color);
+                break;
+            case 1:
+                gfx->fillRect(FAR_EDGE, offset, THICK, DASH, color);
+                break;
+            case 2:
+                gfx->fillRect(mirrored, FAR_EDGE, DASH, THICK, color);
+                break;
+            default:
+                gfx->fillRect(INSET, mirrored, THICK, DASH, color);
+                break;
         }
-        _accentCache = accent;
-        _colonPainted = false;
-        _modeCache = "";
-        _tempCache = "";
     }
+}
 
-    const String dateText = local.valid
-                                ? (String(proShortWeekday(local.weekday)) + " " +
-                                   TimeService::formatDate(local, timeCfg.date_format.c_str()))
-                                : String("--- --/--/----");
-    if (timeCfg.format12h) {
-        DrawUtils::cachedText(20, 4, dateText, _dateCache, 2, LCD_WHITE, PRO_HEADER_BG, ALIGN_LEFT);
-        const String modeTag = local.valid ? (TimeService::isPm(local) ? "PM" : "AM") : "--";
-        DrawUtils::cachedText(234, 4, modeTag, _modeCache, 2, accent, PRO_HEADER_BG, ALIGN_RIGHT);
-    } else {
-        DrawUtils::cachedText(120, 4, dateText, _dateCache, 2, LCD_WHITE, PRO_HEADER_BG, ALIGN_CENTER);
+void ClockFrameScreen::paintFields(const LocalTime& local, const WeatherNow& weather) {
+    enum Field : uint8_t { DATE, CLOCK, MARK, ICON, TEMP, TEXT, RANGE, HUM, SPEED };
+    static constexpr ClockStyle CLOCK_STYLE = {
+        &ClockFonts::CLOCK_LARGE, {8, 46, 224, 56, 99}, SlotAlign::CENTER, 18, 5, 62, 85, true};
+
+    paintDate(DATE, {30, 18, 180, 18, 32}, local, MUTED, SlotAlign::CENTER);
+    paintStaleMark(MARK, 20, 26);
+    paintClock(CLOCK, CLOCK_STYLE, local);
+
+    paintIcon(ICON, 18, 110, 80, weather.valid ? weather.condition : WX_UNKNOWN, weather.isNight, BLACK);
+    paintTemperature(TEMP, ClockFonts::TEMPERATURE, {110, 122, 110, 34, 155}, weather, BLACK);
+    paintText(TEXT, ClockFonts::TEXT, {110, 166, 120, 18, 180}, conditionText(weather), MUTED, SlotAlign::LEFT, BLACK);
+
+    const ForecastDay& today = WeatherClient::forecast().days[0];
+    const String range = (weather.valid && today.valid)
+                             ? degreesWithSign(today.maxC) + " / " + degreesWithSign(today.minC)
+                             : String();
+    paintText(RANGE, ClockFonts::TEXT, {14, 204, 92, 18, 218}, range, WHITE, SlotAlign::LEFT, BLACK);
+    paintText(HUM, ClockFonts::TEXT, {126, 204, 46, 18, 218}, humidityValue(weather), WHITE, SlotAlign::LEFT, BLACK);
+    paintText(SPEED, ClockFonts::TEXT, {194, 204, 34, 18, 218}, windValue(weather), WHITE, SlotAlign::LEFT, BLACK);
+}
+
+// -------------------------------------------------------------- Minimal
+
+void ClockMinimalScreen::paintChrome() {}
+
+void ClockMinimalScreen::paintSeconds(uint8_t from, uint8_t until, bool lit) {
+    paintSecondsBar(20, 138, 200, 2, from, until, lit);
+}
+
+void ClockMinimalScreen::paintFields(const LocalTime& local, const WeatherNow& weather) {
+    enum Field : uint8_t { CLOCK, DATE, MARK, ICON, TEMP, TEXT };
+    static constexpr ClockStyle CLOCK_STYLE = {
+        &ClockFonts::CLOCK_LIGHT, {0, 28, 240, 60, 86}, SlotAlign::CENTER, 20, 5, 48, 76, false};
+
+    paintClock(CLOCK, CLOCK_STYLE, local);
+    paintDate(DATE, {20, 104, 200, 18, 118}, local, accent(), SlotAlign::CENTER);
+    paintStaleMark(MARK, 12, 12);
+
+    paintIcon(ICON, 14, 150, 80, weather.valid ? weather.condition : WX_UNKNOWN, weather.isNight, BLACK);
+    paintTemperature(TEMP, ClockFonts::TEMPERATURE_LIGHT, {110, 158, 122, 38, 194}, weather, BLACK);
+
+    String detail = conditionText(weather);
+    const ForecastDay& today = WeatherClient::forecast().days[0];
+    if (weather.valid && today.valid && weather.condition != WX_PARTLY_CLOUDY) {
+        detail += String(" ") + degreesWithSign(today.maxC) + "/" + degreesWithSign(today.minC);
     }
-
-    paintClock(local, accent);
-    paintWeather(weather, accent);
+    paintText(TEXT, ClockFonts::TEXT, {110, 206, 128, 18, 220}, detail, MUTED, SlotAlign::LEFT, BLACK);
 }
 
 // NOLINTEND(readability-magic-numbers)

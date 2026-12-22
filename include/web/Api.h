@@ -26,7 +26,6 @@
 #include <ArduinoJson.h>
 #include "web/Webserver.h"
 
-void setCorsHeaders(Webserver* webserver);
 
 // Shared helpers used by the per-area API files.
 auto checkAuth(Webserver* webserver) -> bool;

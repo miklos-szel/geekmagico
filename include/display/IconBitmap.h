@@ -44,7 +44,9 @@
  *   ...     height*stride rows, top to bottom; high nibble is the left pixel
  *
  * Palette entry 0 is the background by convention, so drawing an icon also
- * clears the slot it lands in and callers need no separate fill.
+ * clears the slot it lands in and callers need no separate fill. On a coloured
+ * card pass that colour as the background: every palette entry is lifted to at
+ * least it, which also blends the soft edges.
  */
 class IconBitmap {
    public:
@@ -52,7 +54,7 @@ class IconBitmap {
     static constexpr uint8_t MAX_PALETTE = 16;
     static constexpr uint8_t BITS_PER_PIXEL = 4;
 
-    static auto draw(const char* path, int16_t xPos, int16_t yPos) -> bool;
+    static auto draw(const char* path, int16_t xPos, int16_t yPos, uint16_t background = 0) -> bool;
 };
 
 #endif  // DISPLAY_ICONBITMAP_H

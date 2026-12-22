@@ -24,8 +24,31 @@ async function getConfig(url) {
   return res.json();
 }
 
+/**
+ * Load state shared by every settings form. Until the device has answered, the
+ * form is disabled: saving the placeholder defaults would overwrite what is
+ * really stored.
+ */
+function loadable() {
+  return {
+    ready: false,
+    loadError: "",
+    async loadWith(fn) {
+      this.loadError = "";
+      try {
+        await fn();
+        this.ready = true;
+      } catch (e) {
+        this.ready = false;
+        this.loadError = "Could not load settings from the device (" + (e.message || e) + ").";
+      }
+    },
+  };
+}
+
 function networkPage() {
   return {
+    ...loadable(),
     city: "",
     ssid: "",
     password: "",
@@ -45,13 +68,15 @@ function networkPage() {
     signalLevel,
 
     async init() {
-      try {
+      await this.load();
+      await this.refreshStatus();
+    },
+
+    load() {
+      return this.loadWith(async () => {
         const cfg = await getConfig("/api/v1/weather/config");
         this.city = cfg.city || "";
-      } catch (e) {
-        /* leave blank */
-      }
-      await this.refreshStatus();
+      });
     },
 
     async refreshStatus() {
@@ -177,6 +202,7 @@ function networkPage() {
 
 function weatherPage() {
   return {
+    ...loadable(),
     cfg: {
       city: "",
       interval_min: 20,
@@ -208,7 +234,12 @@ function weatherPage() {
     },
 
     async init() {
-      try {
+      await this.load();
+      await this.refreshCurrent();
+    },
+
+    load() {
+      return this.loadWith(async () => {
         const cfg = await getConfig("/api/v1/weather/config");
         this.cfg = {
           city: cfg.city || "",
@@ -219,10 +250,29 @@ function weatherPage() {
         };
         this.apiKeySet = !!cfg.api_key_set;
         this.forecastKeySet = !!cfg.forecast_key_set;
-      } catch (e) {
-        /* defaults */
+      });
+    },
+
+    /** Plain words for what the device reports about a fetch. */
+    fetchProblem(status) {
+      if (/HTTP 401/.test(status)) {
+        return "OpenWeatherMap refused the API key (HTTP 401). New keys can take a couple of hours to start working.";
       }
-      await this.refreshCurrent();
+      if (/HTTP 404/.test(status)) return "OpenWeatherMap does not know this city (HTTP 404).";
+      if (/HTTP 429/.test(status)) return "Too many requests for this API key (HTTP 429).";
+      if (/HTTP -/.test(status)) return "The weather service could not be reached (" + status + ").";
+      if (/NoMemory/.test(status)) return "The device ran out of memory reading the reply.";
+      return "Last attempt: " + status + ".";
+    },
+
+    ageText(seconds) {
+      return seconds < 60 ? "just now" : formatUptime(seconds).replace(/ \d+s$/, "") + " ago";
+    },
+
+    dayName(index) {
+      if (index === 0) return "Today";
+      const day = new Date(Date.now() + index * 86400000);
+      return day.toLocaleDateString("en-US", { weekday: "long" });
     },
 
     async refreshCurrent() {
@@ -239,8 +289,14 @@ function weatherPage() {
       this.refreshOk = true;
       const r = await postConfig("/api/v1/weather/refresh", {});
       this.refreshOk = r.ok;
-      this.refreshStatus = r.ok ? "Weather updated" : r.message;
       await this.refreshCurrent();
+      const forecastOk = !!(this.current && this.current.forecast && this.current.forecast.status === "ok");
+      this.refreshStatus = !r.ok
+        ? this.fetchProblem(r.message)
+        : forecastOk
+          ? "Weather and forecast updated"
+          : "Weather updated, but not the forecast";
+      this.refreshOk = r.ok && forecastOk;
       this.refreshing = false;
     },
 
@@ -318,6 +374,7 @@ function weatherPage() {
       if (r.ok) {
         this.forecastKeySet = true;
         this.forecastKey = "";
+        await this.refreshCurrent();
       }
     },
 
@@ -329,6 +386,7 @@ function weatherPage() {
       if (r.ok) {
         this.forecastKeySet = false;
         this.forecastKey = "";
+        await this.refreshCurrent();
       }
     },
   };
@@ -336,6 +394,7 @@ function weatherPage() {
 
 function timePage() {
   return {
+    ...loadable(),
     cfg: {
       tz_mode: "auto",
       utc_offset_min: 0,
@@ -343,9 +402,8 @@ function timePage() {
       minute_color: "#FFFFFF",
       second_color: "#FFFFFF",
       format12h: false,
-      date_format: "YYYY-MM-DD",
+      date_format: "DD/MM/YYYY",
       colon_blink: false,
-      font: 0,
       ntp_server: "",
     },
     offsetSource: "manual",
@@ -368,16 +426,16 @@ function timePage() {
       return Promise.all([this.load(), this.loadNtpStatus()]);
     },
 
-    async load() {
-      try {
+    load() {
+      return this.loadWith(async () => {
         const cfg = await getConfig("/api/v1/time/config");
         Object.assign(this.cfg, cfg);
+        // The clocks show the month by name, so only the order still matters.
+        if (cfg.date_format !== "MM/DD/YYYY") this.cfg.date_format = "DD/MM/YYYY";
         this.offsetSource = cfg.offset_source || "manual";
         this.effectiveOffset = cfg.effective_offset_min || 0;
         this.tzLookupStatus = cfg.tz_status || "";
-      } catch (e) {
-        /* defaults */
-      }
+      });
     },
 
     async loadNtpStatus() {
@@ -399,22 +457,24 @@ function timePage() {
       this.syncingNtp = false;
     },
 
+    /** What the device shows right now: UTC plus its own offset. */
     get previewParts() {
-      const d = this.nowTick;
-      const rawH = d.getHours();
-      const h = this.cfg.format12h ? (rawH % 12 || 12) : rawH;
-      const mm = String(d.getMinutes()).padStart(2, "0");
-      const ss = String(d.getSeconds()).padStart(2, "0");
-      const hh = String(h).padStart(2, "0");
-      const colon = !this.cfg.colon_blink || d.getSeconds() % 2 === 0 ? ":" : " ";
-      const ampm = this.cfg.format12h ? (rawH >= 12 ? "PM" : "AM") : "";
-      const dd = String(d.getDate()).padStart(2, "0");
-      const mo = String(d.getMonth() + 1).padStart(2, "0");
-      const yyyy = String(d.getFullYear());
-      let date = `${yyyy}-${mo}-${dd}`;
-      if (this.cfg.date_format === "DD/MM/YYYY") date = `${dd}/${mo}/${yyyy}`;
-      else if (this.cfg.date_format === "MM/DD/YYYY") date = `${mo}/${dd}/${yyyy}`;
-      return { hh, mm, ss, colon, ampm, date };
+      const d = new Date(this.nowTick.getTime() + this.effectiveOffset * 60000);
+      const rawH = d.getUTCHours();
+      const twelve = this.cfg.format12h;
+      const hh = twelve ? String(rawH % 12 || 12) : String(rawH).padStart(2, "0");
+      const mm = String(d.getUTCMinutes()).padStart(2, "0");
+      const colon = !this.cfg.colon_blink || d.getUTCSeconds() % 2 === 0 ? ":" : " ";
+      const ampm = twelve ? (rawH >= 12 ? "PM" : "AM") : "";
+      const part = (options) =>
+        d.toLocaleDateString("en-US", { timeZone: "UTC", ...options }).toUpperCase();
+      const month = part({ month: "short" });
+      const day = d.getUTCDate();
+      const date =
+        part({ weekday: "short" }) +
+        " " +
+        (this.cfg.date_format === "MM/DD/YYYY" ? `${month} ${day}` : `${day} ${month}`);
+      return { hh, mm, colon, ampm, date };
     },
 
     offsetLabel() {
@@ -458,7 +518,6 @@ function timePage() {
         format12h: !!this.cfg.format12h,
         date_format: this.cfg.date_format,
         colon_blink: !!this.cfg.colon_blink,
-        font: Number(this.cfg.font),
       });
       this.styleOk = r.ok;
       this.styleStatus = r.message;
@@ -478,19 +537,18 @@ function timePage() {
 
 function picturesPage() {
   return {
+    ...loadable(),
     cfg: { auto_display: true, shuffle: true, interval_s: 30 },
     status: "",
     statusOk: true,
 
-    async init() {
-      try {
+    init() {
+      return this.loadWith(async () => {
         const cfg = await getConfig("/api/v1/pictures/config");
         this.cfg.auto_display = !!cfg.auto_display;
         this.cfg.shuffle = !!cfg.shuffle;
         this.cfg.interval_s = cfg.interval_s || 30;
-      } catch (e) {
-        /* defaults */
-      }
+      });
     },
 
     async save() {
@@ -507,11 +565,13 @@ function picturesPage() {
 
 function settingsPage() {
   return {
+    ...loadable(),
     cfg: {
       theme: 0,
       auto_switch: false,
       auto_switch_interval_s: 30,
       auto_switch_mask: 0,
+      seconds_mask: 0,
       brightness: 60,
       night_mode: true,
       night_start: "22:00",
@@ -522,6 +582,8 @@ function settingsPage() {
     },
     themes: [],
     rotate: [],
+    seconds: [],
+    webReady: false,
     info: {},
     web: {
       auth_enabled: false,
@@ -565,25 +627,45 @@ function settingsPage() {
       }, 1000);
     },
 
-    async load() {
-      try {
+    load() {
+      return this.loadWith(async () => {
         const cfg = await getConfig("/api/v1/display/config");
         Object.assign(this.cfg, cfg);
         this.themes = cfg.themes || [];
-        this.rotate = this.themes.map(
-          (_, i) => (Number(cfg.auto_switch_mask) & (1 << i)) !== 0,
-        );
-      } catch (e) {
-        /* defaults */
-      }
+        const flags = (mask) => this.themes.map((_, i) => (Number(mask) & (1 << i)) !== 0);
+        this.rotate = flags(cfg.auto_switch_mask);
+        this.seconds = flags(cfg.seconds_mask);
+      });
+    },
+
+    async retry() {
+      await Promise.all([this.load(), this.loadWeb(), this.loadInfo()]);
+    },
+
+    hasSeconds(name) {
+      return name.startsWith("Weather Clock");
+    },
+
+    toMask(flags) {
+      return flags.reduce((mask, on, i) => (on ? mask | (1 << i) : mask), 0);
+    },
+
+    async saveSeconds() {
+      const r = await postConfig("/api/v1/display/config", {
+        seconds_mask: this.toMask(this.seconds),
+      });
+      this.themeOk = r.ok;
+      this.themeStatus = r.message;
     },
 
     async loadWeb() {
       try {
         const web = await getConfig("/api/v1/web/config");
         Object.assign(this.web, web, { password: "" });
+        this.webReady = true;
       } catch (e) {
-        /* defaults */
+        this.webReady = false;
+        this.loadError = "Could not load security settings from the device (" + e.message + ").";
       }
     },
 
@@ -609,7 +691,12 @@ function settingsPage() {
     },
 
     async saveSwitch() {
-      const mask = this.rotate.reduce((m, on, i) => (on ? m | (1 << i) : m), 0);
+      const mask = this.toMask(this.rotate);
+      if (this.cfg.auto_switch && this.rotate.filter(Boolean).length < 2) {
+        this.switchOk = false;
+        this.switchStatus = "Tick at least two themes to switch between them";
+        return;
+      }
       const r = await postConfig("/api/v1/display/config", {
         auto_switch: !!this.cfg.auto_switch,
         auto_switch_interval_s: Number(this.cfg.auto_switch_interval_s),
@@ -678,7 +765,11 @@ function settingsPage() {
       if (!confirm("Reboot the device?")) return;
       const r = await postConfig("/api/v1/reboot", {});
       this.resetOk = r.ok;
-      this.resetStatus = r.ok ? "Rebooting…" : r.message;
+      this.resetStatus = r.ok ? "Rebooting… this page reloads when the device is back." : r.message;
+      if (r.ok && !(await waitForDevice())) {
+        this.resetOk = false;
+        this.resetStatus = "The device has not come back at this address. Check its screen for the IP.";
+      }
     },
   };
 }

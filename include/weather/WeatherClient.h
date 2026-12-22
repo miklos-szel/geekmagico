@@ -118,6 +118,7 @@ class WeatherClient {
 
     static auto refreshNow() -> bool;
     static auto refreshForecast() -> bool;
+    static void ensureForecast();
     static void invalidateForecast();
 
     static auto current() -> const WeatherNow&;
@@ -125,7 +126,10 @@ class WeatherClient {
 
     static auto providerInUse() -> WeatherProviderId;
     static auto lastStatus() -> String;
-    static auto lastSuccessMs() -> uint32_t;
+    static auto forecastStatus() -> String;
+    static auto readingAgeSeconds() -> uint32_t;
+    static auto forecastAgeSeconds() -> uint32_t;
+    static auto isStale() -> bool;
 
     static auto conditionLabel(WeatherCondition condition) -> const char*;
 

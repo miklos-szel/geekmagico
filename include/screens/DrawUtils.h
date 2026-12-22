@@ -27,7 +27,7 @@
 #include <cstdint>
 
 /**
- * @brief Horizontal placement for cached text
+ * @brief Horizontal placement for built-in font text
  */
 enum TextAlign : uint8_t {
     ALIGN_LEFT = 0,
@@ -37,31 +37,21 @@ enum TextAlign : uint8_t {
 
 /**
  * @brief Shared drawing helpers for screens
- *
- * The cached* helpers only touch the panel when the value actually changed,
- * which is what keeps redraws flicker-free.
  */
 class DrawUtils {
    public:
     static constexpr int16_t GLYPH_W = 6;
-    static constexpr int16_t GLYPH_H = 8;
 
     static auto textWidth(const String& text, uint8_t size) -> int16_t;
-    static auto textHeight(uint8_t size) -> int16_t;
 
     static void drawText(int16_t xPos, int16_t yPos, const String& text, uint8_t size, uint16_t foreground, uint16_t background,
                          TextAlign align);
 
-    static auto cachedText(int16_t xPos, int16_t yPos, const String& text, String& cache, uint8_t size, uint16_t foreground,
-                           uint16_t background, TextAlign align) -> bool;
-
-    static void roundedSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t height, int16_t thickness,
-                                uint8_t digit, uint16_t foreground, uint16_t ghostColor, uint16_t background);
-
     static void weatherGlyph(int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, uint16_t background);
 
     static auto weatherIconIsNight(uint8_t condition, bool night) -> bool;
-    static auto weatherIcon(int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, bool night) -> bool;
+    static auto weatherIcon(int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, bool night,
+                            uint16_t background) -> bool;
 };
 
 #endif  // SCREENS_DRAWUTILS_H

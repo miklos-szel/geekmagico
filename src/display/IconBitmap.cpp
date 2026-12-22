@@ -23,6 +23,7 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <Logger.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -138,6 +139,19 @@ auto readPalette(File& file, uint8_t paletteLen, std::array<uint16_t, IconBitmap
     return true;
 }
 
+/**
+ * @brief Raise each channel of a colour to at least the background's
+ */
+auto lighten(uint16_t color, uint16_t background) -> uint16_t {
+    constexpr std::array<uint16_t, 3> CHANNELS = {0xF800, 0x07E0, 0x001F};
+    uint16_t mixed = 0;
+    for (const uint16_t mask : CHANNELS) {
+        mixed |= std::max<uint16_t>(color & mask, background & mask);
+    }
+
+    return mixed;
+}
+
 }  // namespace
 
 /**
@@ -151,10 +165,11 @@ auto readPalette(File& file, uint8_t paletteLen, std::array<uint16_t, IconBitmap
  * @param path Absolute LittleFS path to the '.wxi' file
  * @param xPos Left edge on the panel
  * @param yPos Top edge on the panel
+ * @param background Colour the icon sits on
  *
  * @return true when the image was drawn in full
  */
-auto IconBitmap::draw(const char* path, int16_t xPos, int16_t yPos) -> bool {
+auto IconBitmap::draw(const char* path, int16_t xPos, int16_t yPos, uint16_t background) -> bool {
     auto* gfx = DisplayManager::getGfx();
     if (gfx == nullptr || path == nullptr) {
         return false;
@@ -172,6 +187,10 @@ auto IconBitmap::draw(const char* path, int16_t xPos, int16_t yPos) -> bool {
         file.close();
         Logger::warn((String("Unusable icon, drawing the glyph instead: ") + path).c_str(), TAG);
         return false;
+    }
+
+    for (uint16_t& entry : palette) {
+        entry = lighten(entry, background);
     }
 
     // Non-const on purpose: Arduino_GFX overloads draw16bitRGBBitmap on

@@ -45,19 +45,6 @@ class Screen {
     virtual void tick() = 0;
     virtual void leave() {}
 
-    /**
-     * @brief Whether this screen needs current conditions
-     */
-    virtual auto needsWeather() const -> bool { return false; }
-
-    /**
-     * @brief Whether this screen needs the multi-day forecast
-     *
-     * The forecast is a second HTTP request, so it is only fetched for screens
-     * that actually show it.
-     */
-    virtual auto needsForecast() const -> bool { return false; }
-
     virtual auto name() const -> const char* = 0;
 };
 

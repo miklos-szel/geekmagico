@@ -155,6 +155,22 @@ auto parseDecimalRun(const char** cursor, int* out) -> bool {
     return true;
 }
 
+/**
+ * @brief Translate theme ids saved before THEME_REVISION 1
+ */
+void migrateThemeIds(DisplaySettings& display) {
+    constexpr uint8_t OLD_CLOCK_PRO = 3;
+    constexpr uint8_t OLD_CLOCK_PRO_BIT = 1U << OLD_CLOCK_PRO;
+
+    if (display.theme == OLD_CLOCK_PRO) {
+        display.theme = THEME_CLOCK_PRO;
+    }
+    if ((display.auto_switch_mask & OLD_CLOCK_PRO_BIT) != 0) {
+        display.auto_switch_mask = static_cast<uint8_t>((display.auto_switch_mask & ~OLD_CLOCK_PRO_BIT) |
+                                                        (1U << THEME_CLOCK_PRO));
+    }
+}
+
 }  // namespace
 
 /**
@@ -328,6 +344,11 @@ void settingsFromJson(JsonObjectConst root, Settings& out) {
         readNumber<uint16_t>(display, "auto_switch_interval_s", out.display.auto_switch_interval_s,
                              SWITCH_INTERVAL_MIN, SWITCH_INTERVAL_MAX);
         readNumber<uint8_t>(display, "auto_switch_mask", out.display.auto_switch_mask, 0, THEME_MASK_RAW_MAX);
+        readNumber<uint8_t>(display, "seconds_mask", out.display.seconds_mask, 0, THEME_MASK_RAW_MAX);
+        out.display.seconds_mask = static_cast<uint8_t>(out.display.seconds_mask & THEME_MASK_ALL);
+        if (display["theme_rev"].isNull()) {  // NOLINT(readability-misplaced-array-index)
+            migrateThemeIds(out.display);
+        }
         out.display.auto_switch_mask = static_cast<uint8_t>(out.display.auto_switch_mask & THEME_MASK_ALL);
         readNumber<uint8_t>(display, "brightness", out.display.brightness, 0, PERCENT_MAX);
         readBool(display, "night_mode", out.display.night_mode);
@@ -379,6 +400,8 @@ void settingsToJson(const Settings& settings, JsonObject root) {
     writeMember(display, "auto_switch", settings.display.auto_switch);
     writeMember(display, "auto_switch_interval_s", settings.display.auto_switch_interval_s);
     writeMember(display, "auto_switch_mask", settings.display.auto_switch_mask);
+    writeMember(display, "seconds_mask", settings.display.seconds_mask);
+    writeMember(display, "theme_rev", THEME_REVISION);
     writeMember(display, "brightness", settings.display.brightness);
     writeMember(display, "night_mode", settings.display.night_mode);
     writeMember(display, "night_start", settings.display.night_start);

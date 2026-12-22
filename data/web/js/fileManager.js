@@ -7,6 +7,8 @@
  */
 const MAX_NAME_LEN = 31;
 const PANEL_SIZE = 240;
+// The device refuses uploads below this much free space.
+const FREE_SPACE_SLACK = 8192;
 
 function shortenName(name) {
   if (name.length <= MAX_NAME_LEN) return name;
@@ -110,6 +112,7 @@ function fileManager(dir) {
       this.loaded = false;
       try {
         const res = await apiFetch(`/api/v1/files?dir=${this.dir}`);
+        if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         this.files = data.files || [];
         this.current = data.current || "";
@@ -131,13 +134,20 @@ function fileManager(dir) {
     },
 
     enqueueFiles(fileList) {
+      if (this.uploading) return;
       const picked = Array.from(fileList || []);
       const accepted = picked.filter((f) => /\.(jpe?g|gif)$/i.test(f.name));
       const skipped = picked.length - accepted.length;
 
       let renamed = 0;
+      const taken = new Set();
       this.queue = accepted.map((f) => {
-        const short = shortenName(f.name);
+        // Two folders can hold the same name; the device has only one.
+        let short = shortenName(f.name);
+        for (let n = 2; taken.has(short.toLowerCase()); n++) {
+          short = shortenName(f.name.replace(/(\.[^.]*)$/, `-${n}$1`));
+        }
+        taken.add(short.toLowerCase());
         if (short !== f.name) renamed++;
         return {
           file: f,
@@ -152,7 +162,7 @@ function fileManager(dir) {
       this.status =
         `${accepted.length} file(s) ready` +
         (skipped > 0 ? ` — ${skipped} skipped (not JPG/GIF)` : "") +
-        (renamed > 0 ? ` — ${renamed} renamed to fit ${MAX_NAME_LEN} chars` : "");
+        (renamed > 0 ? ` — ${renamed} renamed` : "");
     },
 
     onPick(event) {
@@ -191,7 +201,7 @@ function fileManager(dir) {
           blobToSend = await resizeJpegToPanel(item.file);
         }
 
-        if (blobToSend.size > this.freeBytes) {
+        if (blobToSend.size + FREE_SPACE_SLACK > this.freeBytes) {
           item.state = "no space";
           failed++;
           this.statusOk = false;
@@ -230,6 +240,7 @@ function fileManager(dir) {
       this.uploading = false;
       this.statusOk = failed === 0;
       this.status = `Uploaded ${done}, failed ${failed}`;
+      this.queue = this.queue.filter((item) => item.state !== "done");
       await this.refresh();
     },
 
@@ -295,21 +306,13 @@ function fileManager(dir) {
     },
 
     async removeSelected() {
-      const names =
-        this.selectedNames.length > 0
-          ? this.selectedNames
-          : this.files.map((f) => f.name);
-
-      if (names.length === 0) {
-        this.statusOk = false;
-        this.status = "Nothing to delete";
-        return;
-      }
+      const names = this.selectedNames;
+      if (names.length === 0) return;
 
       const label =
-        this.selectedNames.length > 0
-          ? `${names.length} selected picture(s)`
-          : `all ${names.length} picture(s)`;
+        names.length === this.files.length
+          ? `all ${names.length} picture(s)`
+          : `${names.length} selected picture(s)`;
       if (!confirm(`Delete ${label}? This cannot be undone.`)) return;
 
       this.deletingBulk = true;

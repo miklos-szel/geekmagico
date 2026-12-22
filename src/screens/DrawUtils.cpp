@@ -30,32 +30,6 @@
 
 namespace {
 
-// Segment layout, clockwise from the top bar then the two inner bars:
-//   0 top, 1 top-right, 2 bottom-right, 3 bottom, 4 bottom-left,
-//   5 top-left, 6 middle
-constexpr std::array<uint8_t, 11> SEVEN_SEG_DIGITS = {
-    0b0111111,  // 0
-    0b0000110,  // 1
-    0b1011011,  // 2
-    0b1001111,  // 3
-    0b1100110,  // 4
-    0b1101101,  // 5
-    0b1111101,  // 6
-    0b0000111,  // 7
-    0b1111111,  // 8
-    0b1101111,  // 9
-    0b1000000,  // 10 = dash (pre-sync placeholder)
-};
-
-constexpr uint8_t SEG_TOP = 0;
-constexpr uint8_t SEG_TOP_RIGHT = 1;
-constexpr uint8_t SEG_BOTTOM_RIGHT = 2;
-constexpr uint8_t SEG_BOTTOM = 3;
-constexpr uint8_t SEG_BOTTOM_LEFT = 4;
-constexpr uint8_t SEG_TOP_LEFT = 5;
-constexpr uint8_t SEG_MIDDLE = 6;
-constexpr uint8_t MAX_DIGIT = 10;
-
 // Eight compass points, scaled by 10 so the maths stays in integers.
 struct RayOffset {
     int16_t dx;
@@ -96,14 +70,6 @@ constexpr uint8_t WX_NAME_COUNT = 10;
 constexpr size_t WX_NAME_MAX = 12;
 constexpr size_t WX_PATH_MAX = 24;
 
-auto segmentOn(uint8_t digit, uint8_t segment) -> bool {
-    if (digit > MAX_DIGIT) {
-        return false;
-    }
-
-    return (SEVEN_SEG_DIGITS[digit] & (1U << segment)) != 0;
-}
-
 }  // namespace
 
 /**
@@ -117,15 +83,6 @@ auto segmentOn(uint8_t digit, uint8_t segment) -> bool {
 auto DrawUtils::textWidth(const String& text, uint8_t size) -> int16_t {
     return static_cast<int16_t>(static_cast<int16_t>(text.length()) * GLYPH_W * size);
 }
-
-/**
- * @brief Pixel height of one text line
- *
- * @param size Font size multiplier
- *
- * @return Height in pixels
- */
-auto DrawUtils::textHeight(uint8_t size) -> int16_t { return static_cast<int16_t>(GLYPH_H * size); }
 
 /**
  * @brief Draw text, clearing exactly its own bounding box first
@@ -162,120 +119,8 @@ void DrawUtils::drawText(int16_t xPos, int16_t yPos, const String& text, uint8_t
     gfx->print(text);
 }
 
-/**
- * @brief Draw text only when it differs from the cached value
- *
- * Clears the previous string's box before drawing, so shrinking values do not
- * leave fragments behind.
- *
- * @param xPos Anchor X, meaning depends on align
- * @param yPos Top Y
- * @param text The string to draw
- * @param cache Previously drawn value, updated in place
- * @param size Font size multiplier
- * @param foreground Foreground colour
- * @param background Background colour
- * @param align Horizontal placement relative to xPos
- *
- * @return true when the panel was touched
- */
-auto DrawUtils::cachedText(int16_t xPos, int16_t yPos, const String& text, String& cache, uint8_t size, uint16_t foreground,
-                           uint16_t background, TextAlign align) -> bool {
-    if (text == cache) {
-        return false;
-    }
-
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx == nullptr) {
-        return false;
-    }
-
-    const int16_t textH = DrawUtils::textHeight(size);
-    const int16_t newWidth = DrawUtils::textWidth(text, size);
-    int16_t newX = xPos;
-    if (align == ALIGN_CENTER) {
-        newX = static_cast<int16_t>(xPos - (newWidth / 2));
-    } else if (align == ALIGN_RIGHT) {
-        newX = static_cast<int16_t>(xPos - newWidth);
-    }
-
-    // drawText paints an opaque background per glyph, so only clear leftover
-    // overhang strips when the new string is narrower than the previous one.
-    // This eliminates the full-box blink on every clock tick.
-    if (cache.length() != 0) {
-        const int16_t oldWidth = DrawUtils::textWidth(cache, size);
-        int16_t oldX = xPos;
-        if (align == ALIGN_CENTER) {
-            oldX = static_cast<int16_t>(xPos - (oldWidth / 2));
-        } else if (align == ALIGN_RIGHT) {
-            oldX = static_cast<int16_t>(xPos - oldWidth);
-        }
-
-        if (newWidth == 0) {
-            gfx->fillRect(oldX, yPos, oldWidth, textH, background);
-        } else {
-            if (oldX < newX) {
-                gfx->fillRect(oldX, yPos, static_cast<int16_t>(newX - oldX), textH, background);
-            }
-            const auto oldEnd = static_cast<int16_t>(oldX + oldWidth);
-            const auto newEnd = static_cast<int16_t>(newX + newWidth);
-            if (oldEnd > newEnd) {
-                gfx->fillRect(newEnd, yPos, static_cast<int16_t>(oldEnd - newEnd), textH, background);
-            }
-        }
-    }
-
-    if (newWidth > 0) {
-        DrawUtils::drawText(xPos, yPos, text, size, foreground, background, align);
-    }
-    cache = text;
-
-    return true;
-}
-
-/**
- * @brief Draw one sleek rounded seven-segment digit with optional dim ghost segments
- *
- * Uses rounded-rectangle bars separated cleanly at the joints so the clock
- * reads like a crisp modern instrument cluster rather than raw bitmap blocks.
- */
-void DrawUtils::roundedSegDigit(int16_t xPos, int16_t yPos, int16_t width, int16_t height, int16_t thickness,
-                                uint8_t digit, uint16_t foreground, uint16_t ghostColor, uint16_t background) {
-    auto* gfx = DisplayManager::getGfx();
-    if (gfx == nullptr) {
-        return;
-    }
-
-    gfx->fillRect(xPos, yPos, width, height, background);
-
-    const auto radius = static_cast<int16_t>(thickness / 2);
-    const auto half = static_cast<int16_t>(height / 2);
-    const auto midY = static_cast<int16_t>(yPos + half - (thickness / 2));
-    const auto innerW = static_cast<int16_t>(width - (2 * thickness));
-    const auto topVertH = static_cast<int16_t>(midY - (yPos + thickness));
-    const auto botVertY = static_cast<int16_t>(midY + thickness);
-    const auto botVertH = static_cast<int16_t>((yPos + height - thickness) - botVertY);
-
-    auto drawBar = [&](int16_t barX, int16_t barY, int16_t barW, int16_t barH, uint8_t seg) {
-        const uint16_t color = segmentOn(digit, seg) ? foreground : ghostColor;
-        if (color != background) {
-            gfx->fillRoundRect(barX, barY, barW, barH, radius, color);
-        }
-    };
-
-    drawBar(static_cast<int16_t>(xPos + thickness), yPos, innerW, thickness, SEG_TOP);
-    drawBar(static_cast<int16_t>(xPos + thickness), midY, innerW, thickness, SEG_MIDDLE);
-    drawBar(static_cast<int16_t>(xPos + thickness), static_cast<int16_t>(yPos + height - thickness), innerW, thickness,
-            SEG_BOTTOM);
-    drawBar(xPos, static_cast<int16_t>(yPos + thickness), thickness, topVertH, SEG_TOP_LEFT);
-    drawBar(static_cast<int16_t>(xPos + width - thickness), static_cast<int16_t>(yPos + thickness), thickness, topVertH,
-            SEG_TOP_RIGHT);
-    drawBar(xPos, botVertY, thickness, botVertH, SEG_BOTTOM_LEFT);
-    drawBar(static_cast<int16_t>(xPos + width - thickness), botVertY, thickness, botVertH, SEG_BOTTOM_RIGHT);
-}
-
 // Simple vector weather icons. Coordinates are proportional to `size` so the
-// same routine serves both the large weather screen and the forecast columns.
+// same routine serves both the large weather icon and the forecast cards.
 // NOLINTBEGIN(readability-magic-numbers,bugprone-narrowing-conversions)
 /**
  * @brief Draw a simple vector icon for a weather condition
@@ -429,10 +274,12 @@ auto DrawUtils::weatherIconIsNight(uint8_t condition, bool night) -> bool {
  * @param size Slot size in pixels, naming the icon set to draw from
  * @param condition WeatherCondition value
  * @param night Whether it is night at the observed location
+ * @param background Colour the icon sits on
  *
  * @return true when an icon was drawn
  */
-auto DrawUtils::weatherIcon(int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, bool night) -> bool {
+auto DrawUtils::weatherIcon(int16_t xPos, int16_t yPos, int16_t size, uint8_t condition, bool night,
+                            uint16_t background) -> bool {
     if (condition >= WX_NAME_COUNT) {
         return false;
     }
@@ -453,5 +300,5 @@ auto DrawUtils::weatherIcon(int16_t xPos, int16_t yPos, int16_t size, uint8_t co
         return false;
     }
 
-    return IconBitmap::draw(path.data(), xPos, yPos);
+    return IconBitmap::draw(path.data(), xPos, yPos, background);
 }

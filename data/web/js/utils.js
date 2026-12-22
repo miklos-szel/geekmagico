@@ -53,6 +53,33 @@ function apiFetch(url, options = {}) {
   return fetch(url, { credentials: "same-origin", ...options });
 }
 
+/**
+ * Wait for the device to go away and come back, then reload the page.
+ * Resolves with false when it has not returned within two minutes, which is
+ * normal if it came back on another address.
+ */
+async function waitForDevice() {
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const deadline = Date.now() + 120000;
+  await pause(4000);
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch("/api/v1/system/info", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.ok || res.status === 401) {
+        location.reload();
+        return true;
+      }
+    } catch (e) {
+      /* still restarting */
+    }
+    await pause(2000);
+  }
+  return false;
+}
+
 function includeHTML(id, url, callback) {
   fetch(url)
     .then((response) => response.text())
